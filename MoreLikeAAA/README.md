@@ -65,8 +65,8 @@ Plain-Lua wrappers (`src\`) replace three game scripts; each loads the untouched
 
 `MoreLikeAAA_Config` holds the settings, the debug logs (off) and the hook helper. Cost per frame: a few
 comparisons on foot; while riding, one look at the player's position plus arithmetic, and every
-half second a look through the NPCs of the kinds that can fall (through all pawns and placed actors
-until both kinds have been seen once). Does not conflict with mods that replace
+half second a look through all pawns and placed actors for NPCs of the kinds that can fall. Does
+not conflict with mods that replace
 `s_CSM_N_Navigation.luac` (DragoHorse, Solid Characters).
 
 ## Rebuild

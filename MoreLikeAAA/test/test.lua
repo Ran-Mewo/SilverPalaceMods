@@ -473,13 +473,11 @@ do
   assert(Find(maidCalls, "CollisionCylinder", "SetCollisionResponseToChannel", 2, 0) and Find(maidCalls, "CollisionCylinder", "SetCollisionResponseToChannel", 6, 0)
     and not Find(maidCalls, "CharacterMesh0", "SetPhysicsAsset"), "patroller ragdoll")
   assert(maid.root.responses[2] == 2 and maid.root.responses[6] == 2 and maid.Mesh.parent == maid.root, "patroller not restored")
-  -- Once a townsperson and a patroller have been seen, the world is asked for just their classes
-  -- (not for every pawn and placed actor), and both still fall.
+  -- A townsperson and a patroller both fall; every look goes through all pawns and placed actors.
   local _, both = Ride(nil, 1000, 2, function(p) p[2] = Patroller("PatrolNPC_7", 900) end)
   assert(both == "down SceneNPCActor_1 @4; down PatrolNPC_7 @8", "not both knocked down: " .. both)
   local asked = table.concat(Asked, " ")
-  assert(#Asked == 8 and asked:match("^APawn APlotActorBase ") and select(2, asked:gsub("SceneNPCActor", "")) == 3
-    and select(2, asked:gsub("PatrolNPC", "")) == 3, "the world was asked for: " .. asked)
+  assert(asked == ("APawn APlotActorBase "):rep(4):sub(1, -2), "the world was asked for: " .. asked)
   -- Leaving a kind out of RagdollWho leaves it standing.
   local _, left = Ride("RagdollWho SceneNPCActor", 1000, 6, function(p) p[1], p[2] = Patroller("PatrolNPC_7", 500), nil end)
   assert(left == "", "RagdollWho ignored: " .. left)
@@ -507,19 +505,33 @@ do
     p[1], p[2] = barley, late
   end)
   assert(named:match("^down SceneNPCActor_Late @%d+$"), "named character or late model: " .. named)
-  -- A physics asset that makes no bodies: undone at once, that kind left alone from then on.
+  -- A body that makes no ragdoll (sitting, mid-animation...): undone at once and that NPC left
+  -- alone, while others with the same model still fall.
   local _, unfit = Ride(nil, 1000, 2, function(p)
     p[1].meshes[1].IsSimulatingPhysics = function() return false end
     p[2] = Townsperson("SceneNPCActor_2", 900)
   end)
-  assert(unfit == "down SceneNPCActor_1 @4; up SceneNPCActor_1 @4", "unfit ragdoll: " .. unfit)
-  -- An engine error mid-knockdown: undone at once, the other kinds still fall, nothing stops.
+  assert(unfit == "down SceneNPCActor_1 @4; up SceneNPCActor_1 @4; down SceneNPCActor_2 @8", "unfit ragdoll: " .. unfit)
+  -- An engine error mid-knockdown: undone at once, the others still fall, nothing stops.
   local _, failed = Ride(nil, 1000, 3, function(p)
     p[1].meshes[1].SetAllBodiesSimulatePhysics = function() error("physics said no") end
     p[2] = Townsperson("SceneNPCActor_3", 900)
     p[2].meshes[1].asset = Asset("SK_D_Woman_Master")
   end)
   assert(failed == "up SceneNPCActor_1 @4; down SceneNPCActor_3 @8", "errors not handled: " .. failed)
+  -- Something unexpected while looking around (here the world can't be read once): a 2 s pause,
+  -- then knockdowns carry on.
+  local _, resumed = Ride(nil, 1000, 4, function(p)
+    local a = p[1]
+    a.loc.X = 3000
+    local get, n = a.GetClass, 0
+    function a:GetClass()
+      n = n + 1
+      if n == 1 then error("world still loading") end
+      return get(self)
+    end
+  end)
+  assert(resumed:match("^down SceneNPCActor_1 @%d+$"), "knockdowns did not carry on after an error: " .. resumed)
   -- Still close by (1 s after the hit): stays down. Too slow, turned off, behind the horse: no hit.
   local _, close = Ride(nil, 1000, 1.5)
   assert(close == "down SceneNPCActor_1 @4", "got up while you were close: " .. close)

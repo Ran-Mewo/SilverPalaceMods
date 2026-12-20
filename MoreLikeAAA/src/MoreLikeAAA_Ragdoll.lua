@@ -44,14 +44,13 @@ local px, py                             -- the horse last frame
 local fastX, fastY, fast2, fastAt = 0, 0, 0, 0 -- its top speed of the last moment
 local near = {}                          -- NPCs around that can fall: {actor, rig, x, y}
 local down, downCount = {}, 0            -- actor -> what to undo when they get up
-local who, unseen                        -- RagdollWho: kind -> true, or its class once seen; kinds not seen yet
-local asked                              -- the classes the world is asked for
+local who                                -- RagdollWho as a set
 local looked = 0                         -- actors gone through at the last look (for the log)
 local known = setmetatable({}, {__mode = "k"}) -- actor -> false (never falls), its class, or its rig
 local kinds = setmetatable({}, {__mode = "k"}) -- class -> its name if in RagdollWho, else false
 local learned = {}                       -- physics assets seen: by skeleton, and "any"
-local skip, said = {}, {}                -- kinds that failed; things logged once
-local off = false
+local said = {}                          -- things logged once
+local pause = 0                          -- after an error: nothing happens until then
 local Clock = os.clock or function() return 0 end
 local frames, spent, worst, report = 0, 0, 0, 1000 -- own cost: frames ticked, s in all and at worst; frames until it is logged
 
@@ -159,16 +158,6 @@ local function Look(actor, here)
       local name = class:GetName()
       rig = who[name] and name or false
       kinds[class] = rig
-      if who[name] == true then
-        -- First of its kind. Once every kind was seen, the world is asked for just these classes.
-        who[name], unseen = class, unseen - 1
-        if unseen == 0 then
-          asked = {}
-          for _, c in pairs(who) do
-            asked[#asked + 1] = c
-          end
-        end
-      end
     end
     known[actor] = rig
   end
@@ -201,18 +190,16 @@ end
 local function Scan(here, pawn)
   near, looked = {}, 0
   if not who then
-    who, unseen = {}, 0
+    who = {}
     for _, name in ipairs(Config.List("RagdollWho")) do
-      unseen = unseen + (who[name] and 0 or 1)
       who[name] = true
     end
-    -- Until their classes are known: every pawn and every placed actor.
-    asked = unseen > 0 and {UE.APawn.StaticClass(), UE.APlotActorBase.StaticClass()} or {}
   end
+  -- Every pawn (people walking routes) and every placed actor (townspeople).
   local world = _SP.GetWorld()
-  for _, class in ipairs(asked) do
+  for _, base in ipairs({UE.APawn, UE.APlotActorBase}) do
     local found = UE.TArray(UE.AActor)
-    UE.UGameplayStatics.GetAllActorsOfClass(world, class, found)
+    UE.UGameplayStatics.GetAllActorsOfClass(world, base.StaticClass(), found)
     local count = found:Num()
     looked = looked + count
     for i = 1, count do
@@ -387,9 +374,9 @@ local function Hit(actor, rig, here, vx, vy)
   end
   local ok, err = pcall(Knock, actor, rig, pa, at, here, vx, vy)
   if not ok then
-    -- Undo it, and leave that kind of NPC alone from now on (the others still fall).
-    skip[rig.kind] = true
-    Log("knockdown failed for %s: %s; leaving %s alone from now on", actor, err, rig.kind)
+    -- Undo it and leave that one NPC alone (sitting, mid-animation...); everyone else still falls.
+    known[actor] = false
+    Log("knockdown failed for %s (%s): %s; leaving them alone", actor, rig.kind, err)
     if down[actor] then
       GetUp(actor, down[actor], "undone")
     end
@@ -445,7 +432,7 @@ local function Step(dt, riding)
   end
   for _, e in ipairs(near) do
     local dx, dy = e.x - x, e.y - y
-    if dx * dx + dy * dy < CLOSE * CLOSE and not down[e.actor] and not skip[e.rig.kind] then
+    if dx * dx + dy * dy < CLOSE * CLOSE and not down[e.actor] and known[e.actor] then
       Hit(e.actor, e.rig, here, fastX, fastY)
       if down[e.actor] then
         break -- one a frame: making a ragdoll takes a moment, a group falling at once would stall the frame
@@ -467,7 +454,7 @@ end
 
 function R.Tick(dt, riding)
   clock = clock + (dt or 0)
-  if off or not Config.Flag("Ragdolls") then
+  if clock < pause or not Config.Flag("Ragdolls") then
     return
   end
   if not riding then
@@ -490,11 +477,10 @@ function R.Tick(dt, riding)
     end
   end
   if not ok then
-    off = true
-    Log("stopped until the game restarts: %s", err)
-    for actor, rec in pairs(down) do
-      pcall(GetUp, actor, rec, "knockdown stopped")
-    end
+    -- Something unexpected (a map loading...): wait a moment, then carry on. Bodies stay down
+    -- until then and get up as usual.
+    pause = clock + 2
+    Log("paused for 2 s: %s", err)
   end
 end
 
