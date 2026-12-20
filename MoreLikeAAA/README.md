@@ -36,6 +36,16 @@ delete the file to get the defaults back.
 | `RagdollForce` | `0.7` | how hard they are thrown (1 = at the horse's speed) |
 | `RagdollRecoverDistance` | `25` | they get up once you are this many meters away (or after 2 min); no limit on how many lie there |
 
+## Debug logs
+
+Off: the mod writes no file besides its settings file and measures nothing. To turn them on, set
+`LOGGING = true` in `src\MoreLikeAAA_Config.lua` and rebuild (`build.ps1 -Install`; the build
+says so when a pak has them on). The mod then keeps two small files in the OS temp folder:
+`%TEMP%\MoreLikeAAA_Ragdoll.txt` (who was knocked down or got up and why, and what the knockdown
+costs per frame) and `%TEMP%\MoreLikeAAA_PromptLayout.txt` (where the prompt was put). Each
+holds its last 80 lines and is rewritten in place, so they never grow or pile up. Set it back to
+`false` and rebuild when done.
+
 ## Install
 
 Build the pak (see Rebuild), close the game, copy `dist\MoreLikeAAA_99_P.pak` into
@@ -53,7 +63,7 @@ Plain-Lua wrappers (`src\`) replace three game scripts; each loads the untouched
 | `c_UMG_BigWorld_InteractingObject_MultiList_K3` | after `OnShow` / `OnListInitFinished`, `MoreLikeAAA_Prompt` aligns the prompt list to the bottom-right and pads it to sit above the hints |
 | `c_UMG_Common_Operation` | filters the hint lists from the game's OperationTable and the `Check*` functions; its per-frame tick drives `MoreLikeAAA_Ragdoll` and tells `MoreLikeAAA_Prompt` how many hint rows show |
 
-`MoreLikeAAA_Config` holds the settings and the hook helper. The mod writes no logs. Cost per frame: a few
+`MoreLikeAAA_Config` holds the settings, the debug logs (off) and the hook helper. Cost per frame: a few
 comparisons on foot; while riding, one look at the player's position plus arithmetic, and every
 half second a look through the NPCs of the kinds that can fall (through all pawns and placed actors
 until both kinds have been seen once). Does not conflict with mods that replace

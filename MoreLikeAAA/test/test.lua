@@ -4,10 +4,15 @@
 local dir = assert(arg[1], "usage: test.lua <script dir>")
 package.path = dir .. "/?.luac"
 
--- The only file the mod writes is its settings file in the game's Saved folder, through the
--- game's own file functions (Saved = its text). It opens no file itself: Opened lists any try.
+-- Files. The settings file goes through the game's own file functions into its Saved folder
+-- (Saved = its text). The mod itself opens files only for its debug logs. The test runs the mod
+-- with them off (Logging = false; any file opened is a fault) and with them on: then a file must
+-- be %TEMP%\MoreLikeAAA_<name>, written whole and small (Logs[name] = its text; Writes counts
+-- them). Faults are listed and checked at the end: the mod swallows errors raised in here.
 local Saved
-local Opened = {}
+local Logging, Logs, Writes, Faults = false, {}, 0, {}
+local Shipped -- whether the build under test has its logs on (LOGGING in MoreLikeAAA_Config)
+local Temp = (os.getenv("TEMP") or os.getenv("TMP")):gsub("\\", "/"):gsub("/+$", "")
 local PathUtil = {DirectoryType = {Saved = 2}}
 local function Files(config)
   Saved = config
@@ -19,16 +24,41 @@ local function Files(config)
     end,
   }
 end
-io.open = function(path) Opened[#Opened + 1] = tostring(path) end
+io.open = function(path, mode)
+  local prefix = Temp .. "/MoreLikeAAA_"
+  local name = tostring(path):gsub("\\", "/")
+  if not Logging or mode ~= "wb" or name:sub(1, #prefix) ~= prefix or name:find("/", #prefix + 1, true) then
+    Faults[#Faults + 1] = "opened " .. tostring(path) .. (Logging and "" or " with logs off")
+    return nil
+  end
+  name = name:sub(#prefix + 1)
+  local text = ""
+  return {
+    write = function(_, ...) text = text .. table.concat({...}) end,
+    close = function()
+      if #text > 64 * 1024 then Faults[#Faults + 1] = name .. " is over 64 KB" end
+      Logs[name], Writes = text, Writes + 1
+    end,
+  }
+end
+-- A debug log once the mod has written it out: it does that when nothing was logged for 60 frames.
+local function Log(name)
+  for _ = 1, 60 do require("MoreLikeAAA_Config").Flush() end
+  return Logs[name]
+end
 
--- A fresh game: the mod's modules and the wrapped game scripts load again.
+-- A fresh game: the mod's modules and the wrapped game scripts load again, with the debug logs
+-- off or on as the test wants them, whatever the build ships with.
 local function Fresh(globals)
   for name in pairs(package.loaded) do
     if name:match("^MoreLikeAAA_") or name:match("^[cs]_") then
       package.loaded[name] = nil
     end
   end
-  UE, _SP = globals.UE, globals._SP
+  UE, _SP, Logs = globals.UE, globals._SP, {}
+  local Config = require("MoreLikeAAA_Config")
+  if Shipped == nil then Shipped = Config.LOGGING end
+  Config.LOGGING = Logging
 end
 
 ---------------------------------------------------------------------------------------------
@@ -499,6 +529,27 @@ do
   -- On foot the knockdown costs nothing: not even a look at where the player is.
   Ride(nil, 1000, 3, nil, false)
   assert(PawnLookups == 0 and #Calls == 0, "busy on foot: " .. PawnLookups .. " lookups")
+  -- Debug logs off: a ride is not timed (and no file is opened: checked at the end).
+  local clock, timed, now = os.clock, 0, 0
+  os.clock = function() timed = timed + 1 return 0 end
+  Ride(nil, 1000, 6)
+  assert(timed == 0, "timed " .. timed .. " times although logs are off")
+  -- Debug logs on: the same ride is told in Ragdoll.txt, written once, in a quiet moment (not in
+  -- the frame someone is hit). It also says what the knockdown costs: here each frame takes 2 ms
+  -- by a clock that the test steps.
+  Logging = true
+  os.clock = function() now = now + 0.002 return now end
+  local before = Writes
+  local _, told = Ride(nil, 1000, 6)
+  local log = Log("Ragdoll.txt") or ""
+  assert(told == events and Writes - before == 1, "with logs on: " .. told .. "; log written " .. Writes - before .. " times")
+  assert(log:match("knocked down SceneNPCActor_1 %(SceneNPCActor SK_D_Man_Master, physics PA_Body11%) at 36 km/h: thrown straight on, %a+ first\r\n")
+    and log:match("got up: SceneNPCActor_1 %(out of sight%)\r\n") and not log:match("StoryActor"), "wrong log:\n" .. log)
+  Ride(nil, 1000, 100)
+  local cost = Log("Ragdoll.txt") or ""
+  assert(cost:match("cost of the last 1000 frames: 2.000 ms a frame, 2 ms at worst; 3 actors looked through at a time, 0 NPCs watched\r\n"),
+    "cost not logged:\n" .. cost)
+  os.clock, Logging = clock, false
   print("OK knockdown: townspeople and patrollers, thrown by where and how fast they are hit, kicked along, restored out of sight; errors undone")
 end
 
@@ -657,11 +708,53 @@ do
   Prompt.Hints(Hints(Widget("Row1")), 2, true)
   Prompt.Tick()
   assert(tries == 1, "kept moving a prompt the engine refused: " .. tries .. " tries")
+  -- Debug logs on: PromptLayout.txt says what was done, and why it stopped.
+  Logging = true
+  box, view = Layout()
+  S = Open(nil, box, view)
+  local log = Log("PromptLayout.txt") or ""
+  assert(log:match("prompt list aligned to the bottom%-right corner of the screen\r\n") and log:match("%d hint rows, 1 choices: frame %d+ above the screen's bottom edge"),
+    "placement not logged:\n" .. log)
+  box, view = Layout()
+  function box.Slot:SetPadding() error("engine said no") end
+  S = Open(nil, box, view)
+  log = Log("PromptLayout.txt") or ""
+  assert(log:match("stopped moving the prompt: .*engine said no"), "error not logged:\n" .. log)
+  Logging = false
   print("OK prompt: bottom-right above the hints, follows them, measured on screen; off switch, unknown layout, errors")
 end
 
 ---------------------------------------------------------------------------------------------
--- 6. No logs: the mod opens no file of its own.
+-- 6. Debug logs: off, nothing is kept or written; on, one small file per topic in %TEMP%.
 ---------------------------------------------------------------------------------------------
-assert(#Opened == 0, "the mod opened files: " .. table.concat(Opened, ", "))
-print("OK files: none opened; only the settings file is written, by the game's own file functions")
+do
+  Fresh{UE = {}, _SP = {}}
+  local Config = require("MoreLikeAAA_Config")
+  Config.Log("Test.txt", "event")
+  assert(Log("Test.txt") == nil, "a log was written although logs are off")
+  Logging = true
+  Fresh{UE = {}, _SP = {}}
+  Config = require("MoreLikeAAA_Config")
+  for i = 1, 500 do Config.Log("Test.txt", "event " .. i .. string.rep("x", i == 500 and 5000 or 0)) end
+  local text = Log("Test.txt") or ""
+  assert(text:match("^event 421\r\n") and text:match("event 500x+\r\n$") and #text < 2000, "log keeps more than its last 80 short lines: " .. #text)
+  -- Lines that keep coming (one every 30 frames here) are still written, every 1200 frames.
+  local before = Writes
+  for frame = 1, 1250 do
+    if frame % 30 == 0 then Config.Log("Test.txt", "busy") end
+    Config.Flush()
+  end
+  assert(Writes - before == 1, "busy log written " .. Writes - before .. " times in 1250 frames")
+  -- No os.getenv in the game's Lua: the temp folder comes from the user's profile instead.
+  local getenv, profile = os.getenv, Temp:match("^(%a:/Users/[^/]+)/AppData/Local/Temp$")
+  Fresh{UE = {UKismetSystemLibrary = {GetPlatformUserDir = function() return (profile or "C:/Users/x"):gsub("/", "\\") .. "\\Documents\\" end}}, _SP = {}}
+  os.getenv = nil
+  require("MoreLikeAAA_Config").Log("Fallback.txt", "x")
+  local fallback = Log("Fallback.txt")
+  os.getenv = getenv
+  assert(not profile or fallback == "x\r\n", "no log without os.getenv")
+  Logging = false
+end
+assert(#Faults == 0, "files the mod must not write: " .. table.concat(Faults, "; "))
+print("OK debug logs: off, no file is opened and nothing is timed; on, %TEMP%\\MoreLikeAAA_<name>, last 80 lines, written in quiet moments")
+print(Shipped and "NOTE: THIS BUILD HAS ITS DEBUG LOGS ON (LOGGING in src\\MoreLikeAAA_Config.lua)" or "OK this build has its debug logs off")

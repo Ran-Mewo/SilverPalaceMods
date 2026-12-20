@@ -1,4 +1,4 @@
--- MoreLikeAAA shared parts: settings and the hook the wrappers use.
+-- MoreLikeAAA shared parts: settings, debug logs (off), and the hook the wrappers use.
 -- Settings: <game>\SilverPalace\Saved\MoreLikeAAA.txt, created with the defaults below on first
 -- start. Read once per game start.
 local M = {}
@@ -83,6 +83,78 @@ end
 
 function M.Flag(name)
   return M.Number(name) ~= 0
+end
+
+-- Debug logs. Off: nothing is written or measured. To turn them on, set LOGGING to true and
+-- rebuild (build.ps1 -Install). They are then %TEMP%\MoreLikeAAA_<file>, one fixed file per
+-- topic, holding its last LINES lines; a file is rewritten whole, so logs never pile up or grow.
+-- (Plain Lua file writing: the game's own writer silently writes nothing outside the game
+-- folder.) A write takes a third of a millisecond and now and then over ten, so lines are kept in
+-- memory and written by M.Flush (called every frame while logs are on).
+M.LOGGING = false
+local LINES, WIDTH = 80, 400   -- 32 KB per log at most
+local QUIET, LATEST = 60, 1200 -- frames without a new line before logs are written; frames a line waits at most
+local logs = {}                -- file -> its lines
+local unsaved = {}             -- files with lines not written yet
+local quiet, waited = 0, 0     -- frames since the last line, and since the first one not written
+local temp                     -- the OS temp folder; false = none found, nothing is written
+
+local function Env(name)
+  local ok, value = pcall(function() return os.getenv(name) end)
+  return ok and type(value) == "string" and value ~= "" and value or nil
+end
+
+-- %TEMP%, else (the game's Lua may have no os.getenv) the Windows default below the user's
+-- profile, taken from the Documents folder the engine reports.
+local function TempFolder()
+  local dir = Env("TEMP") or Env("TMP")
+  if not dir then
+    local docs = UE.UKismetSystemLibrary.GetPlatformUserDir()
+    local profile = docs:gsub("\\", "/"):match("^(%a:/Users/[^/]+)/")
+    dir = profile and profile .. "/AppData/Local/Temp"
+  end
+  return dir and dir:gsub("[/\\]+$", "")
+end
+
+-- Adds a line to a log, if logs are on.
+function M.Log(file, line)
+  if not M.LOGGING then
+    return
+  end
+  local lines = logs[file] or {}
+  logs[file] = lines
+  lines[#lines + 1] = tostring(line):sub(1, WIDTH)
+  if #lines > LINES then
+    table.remove(lines, 1)
+  end
+  unsaved[file], quiet = true, 0
+end
+
+-- Writes the logs that changed once nothing was logged for a moment (so not in the frame
+-- something happens, and a burst of lines is one write), or a line waited long enough. Never fails.
+function M.Flush()
+  if next(unsaved) == nil then
+    return
+  end
+  quiet, waited = quiet + 1, waited + 1
+  if quiet < QUIET and waited < LATEST then
+    return
+  end
+  local files = unsaved
+  unsaved, waited = {}, 0
+  pcall(function()
+    if temp == nil then
+      local ok, dir = pcall(TempFolder)
+      temp = ok and dir or false
+    end
+    for file in pairs(temp and files or {}) do
+      local f = io.open(temp .. "/MoreLikeAAA_" .. file, "wb")
+      if f then
+        f:write(table.concat(logs[file], "\r\n"), "\r\n")
+        f:close()
+      end
+    end
+  end)
 end
 
 -- Hooks a game function: ours(self, firstArgument) runs after it and can never break it; the

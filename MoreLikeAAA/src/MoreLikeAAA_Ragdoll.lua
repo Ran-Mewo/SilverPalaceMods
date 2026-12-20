@@ -2,6 +2,7 @@
 -- they get back up once you are out of sight (RagdollRecoverDistance away) or, as a backup, after
 -- 2 minutes. No limit on how many lie there.
 -- Settings: Ragdolls, RagdollWho, RagdollMinSpeed, RagdollForce, RagdollRecoverDistance.
+-- Debug log (off unless LOGGING is set in MoreLikeAAA_Config): Ragdoll.txt.
 --
 -- Who can fall (seen in game, Dec 2026; all handled by this client, not the server):
 --  * SceneNPCActor: townspeople placed in the scene (standing around, chatting). No collision; a
@@ -18,9 +19,11 @@
 -- horse through the actor's capsule and simulates the mesh; getting up undoes every change.
 -- Ticked every frame by the control-hint widget, which knows whether you ride. Cost: nothing on
 -- foot; riding, a look at the actors around every SCAN seconds and plain arithmetic per frame.
+-- With logs on, the log says now and then what that came to.
 local Config = require("MoreLikeAAA_Config")
 
 local R = {}
+local LOG = "Ragdoll.txt"
 local SCAN = 0.5          -- s between looks at who is around
 local NEAR = 2500         -- cm: NPCs this close are watched
 local CLOSE = 600         -- cm: watched NPCs this close (at the last look) are checked exactly
@@ -43,11 +46,14 @@ local near = {}                          -- NPCs around that can fall: {actor, r
 local down, downCount = {}, 0            -- actor -> what to undo when they get up
 local who, unseen                        -- RagdollWho: kind -> true, or its class once seen; kinds not seen yet
 local asked                              -- the classes the world is asked for
+local looked = 0                         -- actors gone through at the last look (for the log)
 local known = setmetatable({}, {__mode = "k"}) -- actor -> false (never falls), its class, or its rig
 local kinds = setmetatable({}, {__mode = "k"}) -- class -> its name if in RagdollWho, else false
 local learned = {}                       -- physics assets seen: by skeleton, and "any"
-local skip = {}                          -- kinds whose knockdown failed: left alone
-local off = false                        -- after an unexpected error: off until the game restarts
+local skip, said = {}, {}                -- kinds that failed; things logged once
+local off = false
+local Clock = os.clock or function() return 0 end
+local frames, spent, worst, report = 0, 0, 0, 1000 -- own cost: frames ticked, s in all and at worst; frames until it is logged
 
 local function Get(o, key) return o[key] end
 local function Call(o, method, ...) return o[method](o, ...) end
@@ -59,8 +65,41 @@ local function Try(f, ...)
   end
 end
 
+local function Name(o)
+  return o and Try(Call, o, "GetName") or "?"
+end
+
 local function Valid(o)
   return o ~= nil and Try(Call, o, "IsValid") == true
+end
+
+-- Log lines: string.format, with engine objects given by name. Nothing is put together, looked
+-- up or written unless logs are on.
+local function Text(format, ...)
+  local args = table.pack(...)
+  for i = 1, args.n do
+    local kind = type(args[i])
+    if kind == "userdata" or kind == "table" then
+      args[i] = Name(args[i])
+    end
+  end
+  return string.format(format, table.unpack(args, 1, args.n))
+end
+
+local function Log(format, ...)
+  if Config.LOGGING then
+    Config.Log(LOG, string.format("[%7.1f s] ", clock) .. Text(format, ...))
+  end
+end
+
+local function LogOnce(format, ...)
+  if Config.LOGGING then
+    local text = Text(format, ...)
+    if not said[text] then
+      said[text] = true
+      Log("%s", text)
+    end
+  end
 end
 
 local function Rand(a, b)
@@ -160,7 +199,7 @@ local function Look(actor, here)
 end
 
 local function Scan(here, pawn)
-  near = {}
+  near, looked = {}, 0
   if not who then
     who, unseen = {}, 0
     for _, name in ipairs(Config.List("RagdollWho")) do
@@ -174,10 +213,16 @@ local function Scan(here, pawn)
   for _, class in ipairs(asked) do
     local found = UE.TArray(UE.AActor)
     UE.UGameplayStatics.GetAllActorsOfClass(world, class, found)
-    for i = 1, found:Num() do
+    local count = found:Num()
+    looked = looked + count
+    for i = 1, count do
       local actor = found:Get(i)
-      if known[actor] ~= false and actor ~= pawn and not down[actor] and not pcall(Look, actor, here) then
-        known[actor] = false -- can't be read: left alone
+      if known[actor] ~= false and actor ~= pawn and not down[actor] then
+        local ok, err = pcall(Look, actor, here)
+        if not ok then
+          known[actor] = false -- can't be read: left alone
+          LogOnce("can't read an NPC: %s", err)
+        end
       end
     end
   end
@@ -212,7 +257,7 @@ local function Throw(m, at, here, vx, vy, strength)
   m:SetAllPhysicsLinearVelocity(UE.FVector(ux * push, uy * push, lift), false) -- all of it flies...
   -- ...and turns around its middle (the bones' average): each bone gets its own speed. (Should
   -- the engine refuse, it still flies as a whole.)
-  pcall(function()
+  local turning, why = pcall(function()
     local bones, cx, cy, cz = {}, 0, 0, 0
     for i = 0, m:GetNumBones() - 1 do
       local bone = m:GetBoneName(i)
@@ -233,6 +278,9 @@ local function Throw(m, at, here, vx, vy, strength)
     m:SetAllPhysicsAngularVelocityInDegrees(UE.FVector((roll * ux + tumble * sx) * degrees, (roll * uy + tumble * sy) * degrees,
       -twist * degrees), false)
   end)
+  -- For the log: how it was thrown.
+  return Config.LOGGING and string.format("thrown %s, %s%s", math.abs(side) < 0.25 and "straight on" or (side > 0 and "to the right" or "to the left"),
+    tumble > 0 and "head first" or "feet first", turning and "" or " (not turning: " .. tostring(why) .. ")")
 end
 
 local function Knock(actor, rig, pa, at, here, vx, vy)
@@ -277,33 +325,40 @@ local function Knock(actor, rig, pa, at, here, vx, vy)
   m:SetAllBodiesSimulatePhysics(true)
   m:SetSimulatePhysics(true)
   if Try(Call, m, "IsSimulatingPhysics") == false then
-    error("the physics asset makes no ragdoll for this skeleton")
+    error("physics asset " .. Name(pa) .. " makes no ragdoll for " .. rig.skeleton)
   end
   m:WakeAllRigidBodies()
-  Throw(m, at, here, vx, vy, 1)
+  local how = Throw(m, at, here, vx, vy, 1)
+  Log("knocked down %s (%s, physics %s) at %.0f km/h: %s", actor, rig.kind, rig.own and "own" or pa,
+    math.sqrt(vx * vx + vy * vy) * 0.036, how)
 end
 
 -- Undoes a knockdown. Each step on its own: one failing engine call must not leave the rest undone.
-local function GetUp(actor, rec)
+local function GetUp(actor, rec, why)
   down[actor] = nil
   downCount = downCount - 1
-  local m = rec.mesh
+  local m, failed = rec.mesh, nil
+  local function Step(o, method, ...)
+    local ok, err = pcall(Call, o, method, ...)
+    failed = failed or not ok and method .. ": " .. tostring(err)
+  end
   if Valid(m) then
-    Try(Call, m, "SetSimulatePhysics", false)
-    Try(Call, m, "SetAllBodiesSimulatePhysics", false)
+    Step(m, "SetSimulatePhysics", false)
+    Step(m, "SetAllBodiesSimulatePhysics", false)
     if rec.profile then
-      Try(Call, m, "SetCollisionProfileName", rec.profile)
+      Step(m, "SetCollisionProfileName", rec.profile)
     end
-    Try(Call, m, "SetCollisionEnabled", rec.collision)
+    Step(m, "SetCollisionEnabled", rec.collision)
     if Valid(rec.parent) then
       local keep = UE.EAttachmentRule.KeepRelative
-      Try(Call, m, "K2_AttachToComponent", rec.parent, rec.socket, keep, keep, keep, true)
+      Step(m, "K2_AttachToComponent", rec.parent, rec.socket, keep, keep, keep, true)
     end
-    Try(Call, m, "K2_SetRelativeTransform", rec.rel, false, UE.FHitResult(), true)
+    Step(m, "K2_SetRelativeTransform", rec.rel, false, UE.FHitResult(), true)
   end
   for channel, response in pairs(rec.responses) do
-    Try(Call, rec.capsule, "SetCollisionResponseToChannel", channel, response)
+    Step(rec.capsule, "SetCollisionResponseToChannel", channel, response)
   end
+  Log("got up: %s (%s)%s", actor, why, failed and "; failed: " .. failed or "")
 end
 
 -- Is a body within reach of the horse: HIT_RADIUS around its body, the line from just behind its
@@ -327,13 +382,16 @@ local function Hit(actor, rig, here, vx, vy)
   if not Valid(pa) then pa = learned[rig.skeleton] end
   if not Valid(pa) then pa = learned.any end
   if not Valid(pa) then
-    return -- no physics asset seen yet, on them or on anyone else
+    LogOnce("can't knock down %s: no physics asset seen for it or anyone else yet", rig.kind)
+    return
   end
-  if not pcall(Knock, actor, rig, pa, at, here, vx, vy) then
+  local ok, err = pcall(Knock, actor, rig, pa, at, here, vx, vy)
+  if not ok then
     -- Undo it, and leave that kind of NPC alone from now on (the others still fall).
     skip[rig.kind] = true
+    Log("knockdown failed for %s: %s; leaving %s alone from now on", actor, err, rig.kind)
     if down[actor] then
-      GetUp(actor, down[actor])
+      GetUp(actor, down[actor], "undone")
     end
   end
 end
@@ -356,7 +414,7 @@ local function Step(dt, riding)
       end
       local age, dx, dy = clock - rec.t, rec.x - here.X, rec.y - here.Y
       if not at or age > MAX_DOWN_TIME or age >= MIN_DOWN and dx * dx + dy * dy > far * far then
-        GetUp(actor, rec)
+        GetUp(actor, rec, not at and "gone" or age > MAX_DOWN_TIME and "time limit" or "out of sight")
       end
     end
     if riding then
@@ -420,10 +478,22 @@ function R.Tick(dt, riding)
       return -- on foot with nobody down: nothing to do
     end
   end
-  if not pcall(Step, dt, riding) then
+  local started = Config.LOGGING and Clock()
+  local ok, err = pcall(Step, dt, riding)
+  if started then -- for the log: what this costs
+    local took = Clock() - started
+    frames, spent, worst = frames + 1, spent + took, math.max(worst, took)
+    if frames >= report then -- ever more rarely, so it never crowds the log
+      Log("cost of the last %d frames: %.3f ms a frame, %.0f ms at worst; %d actors looked through at a time, %d NPCs watched",
+        frames, spent / frames * 1000, worst * 1000, looked, #near)
+      frames, spent, worst, report = 0, 0, 0, report * 2
+    end
+  end
+  if not ok then
     off = true
+    Log("stopped until the game restarts: %s", err)
     for actor, rec in pairs(down) do
-      pcall(GetUp, actor, rec) -- everyone still down gets up
+      pcall(GetUp, actor, rec, "knockdown stopped")
     end
   end
 end

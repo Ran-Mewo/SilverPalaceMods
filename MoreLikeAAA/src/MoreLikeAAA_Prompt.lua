@@ -3,6 +3,7 @@
 -- above the topmost hint shown, or on the hints' bottom line when there are none. Only its place
 -- and size change; it keeps the game's look.
 -- Settings: PromptInCorner, PromptScale, PromptGap, PromptRight.
+-- Debug log (off unless LOGGING is set in MoreLikeAAA_Config): PromptLayout.txt.
 --
 -- The game's layout (seen in game, Dec 2026): the list UniFallView_Interacting sits in the SizeBox
 -- SB_Root, which sits in the full-screen Overlay_0. Both slots are aligned right/bottom once;
@@ -13,6 +14,7 @@
 local Config = require("MoreLikeAAA_Config")
 
 local M = {}
+local LOG = "PromptLayout.txt"
 local SETTLE = 40 -- frames a prompt is left alone (its show animation) before it is measured
 -- Estimates, in UI units at scale 1: from the list's right / bottom edge to the frame's right end
 -- / its visible bottom line.
@@ -25,6 +27,18 @@ local hints = {count = 0}                        -- the hint widget, its rows sh
 local insets = {}                                -- choices in the list -> {right, bottom}, measured
 local layouts = setmetatable({}, {__mode = "k"}) -- prompt widget -> its layout; false = unknown
 local active                                     -- the layout of the prompt on screen
+local noted = {}
+
+-- A line for the log (string.format), once. Nothing happens unless logs are on.
+local function Note(format, ...)
+  if Config.LOGGING then
+    local text = string.format(format, ...)
+    if not noted[text] then
+      noted[text] = true
+      Config.Log(LOG, text)
+    end
+  end
+end
 
 -- Where a widget was last drawn, as gaps in UI units: from its right edge to the panel's right
 -- edge, and from its top and from its bottom edge to the panel's bottom edge. nil: not drawn yet.
@@ -90,6 +104,8 @@ local function Place(l)
   l.slot:SetPadding(padding)
   l.right, l.down = right, down
   l.settle = measure and SETTLE or nil
+  Note("%d hint rows, %d choices: frame %.0f above the screen's bottom edge%s (list %.0f from the right, %.0f from the bottom)",
+    rows, l.count, line, inset and "" or ", estimated", right, down)
 end
 
 -- Measures, on screen, where the frame is inside the list. With several choices the lowest counts.
@@ -108,14 +124,18 @@ local function Measure(l)
   right, bottom = right - listRight, bottom - listBottom
   if right > -50 and right < 400 and bottom > -50 and bottom < 400 then -- inside the list, near its corner
     insets[l.count] = {right = right, bottom = bottom}
+    Note("measured with %d choices: frame ends %.1f before the list's right edge, %.1f above its bottom edge",
+      l.count, right, bottom)
   end
 end
 
 -- Places the prompt on screen. An engine error ends the moving for this prompt widget.
 local function Move(l)
   l.count = l.prompt.ItemCount or 1
-  if not pcall(Place, l) then
+  local ok, err = pcall(Place, l)
+  if not ok then
     layouts[l.root], active = false, nil
+    Note("stopped moving the prompt: %s", err)
   end
 end
 
@@ -127,8 +147,10 @@ local function Show(self) -- the prompt opened, or its list was rebuilt
   local l = layouts[root]
   if l == nil then
     local ok, made = pcall(Layout, root)
-    l = ok and made -- false: not the layout known here, the prompt stays where the game puts it
+    l = ok and made
     layouts[root] = l
+    Note(l and "prompt list aligned to the bottom-right corner of the screen"
+      or "prompt left where the game puts it: %s", made)
   end
   if l then
     l.prompt, active = self, l
