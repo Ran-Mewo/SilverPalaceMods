@@ -1,0 +1,431 @@
+-- MoreLikeAAA NPC knockdown: ride into a town NPC at speed and they are thrown and fall (ragdoll);
+-- they get back up once you are out of sight (RagdollRecoverDistance away) or, as a backup, after
+-- 2 minutes. No limit on how many lie there.
+-- Settings: Ragdolls, RagdollWho, RagdollMinSpeed, RagdollForce, RagdollRecoverDistance.
+--
+-- Who can fall (seen in game, Dec 2026; all handled by this client, not the server):
+--  * SceneNPCActor: townspeople placed in the scene (standing around, chatting). No collision; a
+--    "LeaderMesh" drives the pose without a physics asset, follower meshes (body, head) copy it.
+--    The body mesh usually has a physics asset, which is lent to the leader mesh; if not, one
+--    seen on another townsperson is (physics assets match bodies to bones by name).
+--  * PatrolNPC: characters walking fixed routes (maids, enforcers): a collision capsule plus a
+--    body mesh with its own physics asset.
+-- Who can't: the walking crowd. Those pedestrians are vertex-animated meshes (the game's "VAT"
+-- crowd) without a skeleton, so there is nothing to ragdoll. Named characters (placed NPCs with
+-- their own model instead of the shared SK_D_ townsfolk ones, e.g. MyBarley) are left standing.
+--
+-- A knockdown detaches the posing mesh from its actor (so a route can't drag it along), lets the
+-- horse through the actor's capsule and simulates the mesh; getting up undoes every change.
+-- Ticked every frame by the control-hint widget, which knows whether you ride. Cost: nothing on
+-- foot; riding, a look at the actors around every SCAN seconds and plain arithmetic per frame.
+local Config = require("MoreLikeAAA_Config")
+
+local R = {}
+local SCAN = 0.5          -- s between looks at who is around
+local NEAR = 2500         -- cm: NPCs this close are watched
+local CLOSE = 600         -- cm: watched NPCs this close (at the last look) are checked exactly
+local KICK = 800          -- cm: the same for bodies on the ground, which move more
+local HIT_RADIUS = 140    -- cm, horizontal, around the horse's body: half its width + an NPC
+local HIT_NOSE = 150      -- cm: its body reaches this far ahead of its middle (chest and head)...
+local HIT_BACK = 30       -- cm: ...and this far behind it: someone already behind you is not hit
+local HIT_HEIGHT = 250    -- cm
+local MIN_DOWN = 3        -- s down at least
+local MAX_DOWN_TIME = 120 -- s down at most
+local KICK_AGAIN = 0.8    -- s before a body on the ground can be kicked along again
+local KICK_STRENGTH = 0.6 -- of a first hit
+local FAST_MEMORY = 0.3   -- s the horse's top speed counts for
+local GENERIC = "^SK_D_"  -- the shared townsfolk models
+
+local clock, nextScan = 0, 0
+local px, py                             -- the horse last frame
+local fastX, fastY, fast2, fastAt = 0, 0, 0, 0 -- its top speed of the last moment
+local near = {}                          -- NPCs around that can fall: {actor, rig, x, y}
+local down, downCount = {}, 0            -- actor -> what to undo when they get up
+local who, unseen                        -- RagdollWho: kind -> true, or its class once seen; kinds not seen yet
+local asked                              -- the classes the world is asked for
+local known = setmetatable({}, {__mode = "k"}) -- actor -> false (never falls), its class, or its rig
+local kinds = setmetatable({}, {__mode = "k"}) -- class -> its name if in RagdollWho, else false
+local learned = {}                       -- physics assets seen: by skeleton, and "any"
+local skip = {}                          -- kinds whose knockdown failed: left alone
+local off = false                        -- after an unexpected error: off until the game restarts
+
+local function Get(o, key) return o[key] end
+local function Call(o, method, ...) return o[method](o, ...) end
+
+local function Try(f, ...)
+  local ok, value = pcall(f, ...)
+  if ok then
+    return value
+  end
+end
+
+local function Valid(o)
+  return o ~= nil and Try(Call, o, "IsValid") == true
+end
+
+local function Rand(a, b)
+  return a + (b - a) * math.random()
+end
+
+-- What to ragdoll: the mesh that drives the NPC's pose, and the physics asset to give it (its
+-- own, else the one of the NPC's body mesh; none is fine, one seen elsewhere is lent later).
+-- false for a named character, nil while the models are still loading.
+local function Rig(actor, class)
+  local comps = actor:K2_GetComponentsByClass(UE.USkeletalMeshComponent.StaticClass())
+  local leader = Try(Get, actor, "Mesh") -- a character's body
+  local generic, parts = class ~= "SceneNPCActor", {}
+  for i = 1, comps:Num() do
+    local m = comps:Get(i)
+    local asset = m:GetSkeletalMeshAsset()
+    local name = asset and asset:GetName() or ""
+    generic = generic or name:find(GENERIC) ~= nil
+    if not leader and m:GetName() == "LeaderMesh" then
+      leader = m
+    end
+    parts[i] = {mesh = m, name = name, pa = Try(Get, m, "PhysicsAssetOverride") or asset and Try(Call, asset, "GetPhysicsAsset")}
+  end
+  local skeleton
+  for _, p in ipairs(parts) do
+    if p.mesh == leader then skeleton = p.name end
+  end
+  if not skeleton or skeleton == "" then
+    return nil
+  elseif not generic then
+    return false
+  end
+  -- The leader's own asset, else the best of the others: same bone count, then a "Body" mesh.
+  local bones, pa, own, score = leader:GetNumBones(), nil, false, -1
+  for _, p in ipairs(parts) do
+    if p.pa and p.mesh == leader then
+      pa, own, score = p.pa, true, math.huge
+    elseif p.pa then
+      local s = (p.mesh:GetNumBones() == bones and 2 or 0) + (p.name:find("Body") and 1 or 0)
+      if s > score then pa, score = p.pa, s end
+    end
+  end
+  if pa then
+    learned[skeleton] = learned[skeleton] or pa
+    learned.any = learned.any or pa
+  end
+  return {mesh = leader, class = class, skeleton = skeleton, kind = class .. " " .. skeleton, pa = pa, own = own}
+end
+
+-- One actor of the world: remembers what it is, and watches it if it is an NPC nearby that can fall.
+local function Look(actor, here)
+  local rig = known[actor]
+  if rig == nil then
+    local class = actor:GetClass()
+    rig = kinds[class]
+    if rig == nil then
+      local name = class:GetName()
+      rig = who[name] and name or false
+      kinds[class] = rig
+      if who[name] == true then
+        -- First of its kind. Once every kind was seen, the world is asked for just these classes.
+        who[name], unseen = class, unseen - 1
+        if unseen == 0 then
+          asked = {}
+          for _, c in pairs(who) do
+            asked[#asked + 1] = c
+          end
+        end
+      end
+    end
+    known[actor] = rig
+  end
+  if not rig then
+    return
+  end
+  local at = actor:K2_GetActorLocation()
+  local dx, dy = at.X - here.X, at.Y - here.Y
+  if dx * dx + dy * dy > NEAR * NEAR or Try(Get, actor, "bHidden") then
+    return
+  end
+  if type(rig) == "string" then
+    rig = Rig(actor, rig)
+    if rig == nil then
+      return
+    end
+    known[actor] = rig
+    if not rig then
+      return
+    end
+  end
+  if not Valid(rig.mesh) then
+    known[actor] = rig.class -- its meshes were replaced: look again next time
+    return
+  end
+  at = rig.mesh:K2_GetComponentLocation() -- the body: the actor itself can be elsewhere
+  near[#near + 1] = {actor = actor, rig = rig, x = at.X, y = at.Y}
+end
+
+local function Scan(here, pawn)
+  near = {}
+  if not who then
+    who, unseen = {}, 0
+    for _, name in ipairs(Config.List("RagdollWho")) do
+      unseen = unseen + (who[name] and 0 or 1)
+      who[name] = true
+    end
+    -- Until their classes are known: every pawn and every placed actor.
+    asked = unseen > 0 and {UE.APawn.StaticClass(), UE.APlotActorBase.StaticClass()} or {}
+  end
+  local world = _SP.GetWorld()
+  for _, class in ipairs(asked) do
+    local found = UE.TArray(UE.AActor)
+    UE.UGameplayStatics.GetAllActorsOfClass(world, class, found)
+    for i = 1, found:Num() do
+      local actor = found:Get(i)
+      if known[actor] ~= false and actor ~= pawn and not down[actor] and not pcall(Look, actor, here) then
+        known[actor] = false -- can't be read: left alone
+      end
+    end
+  end
+end
+
+-- Throws a simulating body the way the horse hit it. Every body part gets its own speed, as if
+-- the whole body were flying and turning at once:
+--  * flying on with the horse and out to the side it stood on;
+--  * faster and higher the faster the horse (a trot topples them, a gallop launches them);
+--  * tumbling head first or feet first (hit in the chest, or legs swept away), twisting around
+--    when clipped on one side, rolling a little;
+--  * with some chance in all of it, so no two falls look alike.
+-- `at` is where the body is, `here` the horse, vx/vy its speed; strength 1 = a full hit.
+local function Throw(m, at, here, vx, vy, strength)
+  local speed = math.sqrt(vx * vx + vy * vy)
+  local fx, fy = vx / speed, vy / speed
+  -- Where the body is across the horse's path: -1 (left edge) .. 1 (right edge).
+  local side = math.max(-1, math.min(1, ((at.Y - here.Y) * fx - (at.X - here.X) * fy) / HIT_RADIUS))
+  -- u: where it flies (level); s: to the right of that.
+  local out = side * Rand(0.4, 1)
+  local ux, uy = fx - fy * out, fy + fx * out
+  local length = math.sqrt(ux * ux + uy * uy)
+  ux, uy = ux / length, uy / length
+  local sx, sy = -uy, ux
+  local push = speed * Config.Number("RagdollForce") * strength * Rand(0.75, 1.1)
+  local lift = math.min(push * Rand(0.15, 0.45), 450)
+  -- Turning, in radians per second: grows with the push.
+  local turn = push / 100
+  local tumble = turn * Rand(0.25, 0.6) * (math.random() < 0.5 and 1 or -1) -- + head first, - feet first
+  local twist = turn * (-side * Rand(0.3, 0.8) + Rand(-0.15, 0.15))
+  local roll = turn * Rand(-0.3, 0.3)
+  m:SetAllPhysicsLinearVelocity(UE.FVector(ux * push, uy * push, lift), false) -- all of it flies...
+  -- ...and turns around its middle (the bones' average): each bone gets its own speed. (Should
+  -- the engine refuse, it still flies as a whole.)
+  pcall(function()
+    local bones, cx, cy, cz = {}, 0, 0, 0
+    for i = 0, m:GetNumBones() - 1 do
+      local bone = m:GetBoneName(i)
+      local p = m:GetSocketLocation(bone)
+      bones[#bones + 1] = {bone, p.X, p.Y, p.Z}
+      cx, cy, cz = cx + p.X, cy + p.Y, cz + p.Z
+    end
+    cx, cy, cz = cx / #bones, cy / #bones, cz / #bones
+    for _, b in ipairs(bones) do
+      local rx, ry, rz = b[2] - cx, b[3] - cy, b[4] - cz
+      local along, across = rx * ux + ry * uy, rx * sx + ry * sy
+      local forward = push + tumble * rz + twist * across
+      local sideways = -twist * along - roll * rz
+      m:SetPhysicsLinearVelocity(UE.FVector(ux * forward + sx * sideways, uy * forward + sy * sideways,
+        lift - tumble * along + roll * across), false, b[1])
+    end
+    local degrees = 180 / math.pi
+    m:SetAllPhysicsAngularVelocityInDegrees(UE.FVector((roll * ux + tumble * sx) * degrees, (roll * uy + tumble * sy) * degrees,
+      -twist * degrees), false)
+  end)
+end
+
+local function Knock(actor, rig, pa, at, here, vx, vy)
+  local Channel, Response = UE.ECollisionChannel, UE.ECollisionResponse
+  local m = rig.mesh
+  local rec = {
+    mesh = m, t = clock, kicked = clock, x = at.X, y = at.Y, responses = {},
+    rel = m:GetRelativeTransform(),
+    parent = Try(Call, m, "GetAttachParent"),
+    socket = Try(Call, m, "GetAttachSocketName") or "",
+    profile = Try(Call, m, "GetCollisionProfileName"),
+    collision = m:GetCollisionEnabled(),
+  }
+  -- A character's capsule stays (it keeps standing on the ground) but lets the horse and the
+  -- player through while the body lies there: no invisible wall left standing.
+  local root = Try(Call, actor, "K2_GetRootComponent")
+  if root and root ~= m and Try(Call, root, "GetCollisionEnabled") then
+    rec.capsule = root
+    for _, channel in ipairs({Channel.ECC_Pawn, Channel.ECC_Vehicle}) do
+      rec.responses[channel] = Try(Call, root, "GetCollisionResponseToChannel", channel)
+    end
+  end
+  down[actor] = rec
+  downCount = downCount + 1
+  for channel in pairs(rec.responses) do
+    root:SetCollisionResponseToChannel(channel, Response.ECR_Ignore)
+  end
+  if rec.parent then
+    local keep = UE.EDetachmentRule.KeepWorld
+    m:K2_DetachFromComponent(keep, keep, keep, true) -- a route can't drag the body along
+  end
+  if not rig.own then
+    m:SetPhysicsAsset(pa, true)
+  end
+  m:SetCollisionObjectType(Channel.ECC_PhysicsBody)
+  m:SetCollisionResponseToAllChannels(Response.ECR_Block)
+  -- Not the horse or the player (they ride on), not the camera (no jitter on bodies).
+  for _, channel in ipairs({Channel.ECC_Pawn, Channel.ECC_Vehicle, Channel.ECC_Camera}) do
+    m:SetCollisionResponseToChannel(channel, Response.ECR_Ignore)
+  end
+  m:SetCollisionEnabled(UE.ECollisionEnabled.QueryAndPhysics)
+  m:SetAllBodiesSimulatePhysics(true)
+  m:SetSimulatePhysics(true)
+  if Try(Call, m, "IsSimulatingPhysics") == false then
+    error("the physics asset makes no ragdoll for this skeleton")
+  end
+  m:WakeAllRigidBodies()
+  Throw(m, at, here, vx, vy, 1)
+end
+
+-- Undoes a knockdown. Each step on its own: one failing engine call must not leave the rest undone.
+local function GetUp(actor, rec)
+  down[actor] = nil
+  downCount = downCount - 1
+  local m = rec.mesh
+  if Valid(m) then
+    Try(Call, m, "SetSimulatePhysics", false)
+    Try(Call, m, "SetAllBodiesSimulatePhysics", false)
+    if rec.profile then
+      Try(Call, m, "SetCollisionProfileName", rec.profile)
+    end
+    Try(Call, m, "SetCollisionEnabled", rec.collision)
+    if Valid(rec.parent) then
+      local keep = UE.EAttachmentRule.KeepRelative
+      Try(Call, m, "K2_AttachToComponent", rec.parent, rec.socket, keep, keep, keep, true)
+    end
+    Try(Call, m, "K2_SetRelativeTransform", rec.rel, false, UE.FHitResult(), true)
+  end
+  for channel, response in pairs(rec.responses) do
+    Try(Call, rec.capsule, "SetCollisionResponseToChannel", channel, response)
+  end
+end
+
+-- Is a body within reach of the horse: HIT_RADIUS around its body, the line from just behind its
+-- middle to its nose, pointing where it runs? So people fall as the nose reaches them, not once
+-- the horse is halfway through them, and nobody at its side slips through between two frames.
+local function InReach(at, here, vx, vy)
+  local dx, dy, speed = at.X - here.X, at.Y - here.Y, math.sqrt(vx * vx + vy * vy)
+  local along, across = (dx * vx + dy * vy) / speed, (dx * vy - dy * vx) / speed
+  local beyond = math.max(along - HIT_NOSE, 0) -- ahead of the nose
+  return along > -HIT_BACK and across * across + beyond * beyond < HIT_RADIUS * HIT_RADIUS and math.abs(at.Z - here.Z) < HIT_HEIGHT
+end
+
+-- The horse is close to a standing NPC: knock them down if it really reaches them.
+local function Hit(actor, rig, here, vx, vy)
+  local m = rig.mesh
+  local at = Valid(actor) and Valid(m) and Try(Call, m, "K2_GetComponentLocation")
+  if not at or not InReach(at, here, vx, vy) then
+    return
+  end
+  local pa = rig.pa
+  if not Valid(pa) then pa = learned[rig.skeleton] end
+  if not Valid(pa) then pa = learned.any end
+  if not Valid(pa) then
+    return -- no physics asset seen yet, on them or on anyone else
+  end
+  if not pcall(Knock, actor, rig, pa, at, here, vx, vy) then
+    -- Undo it, and leave that kind of NPC alone from now on (the others still fall).
+    skip[rig.kind] = true
+    if down[actor] then
+      GetUp(actor, down[actor])
+    end
+  end
+end
+
+local function Step(dt, riding)
+  local pawn = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0)
+  local here = pawn and pawn:K2_GetActorLocation()
+  if not here then
+    px = nil
+    return
+  end
+  if clock >= nextScan then
+    nextScan = clock + SCAN
+    -- Who gets up: out of sight, after a while, or when the NPC is gone.
+    local far = Config.Number("RagdollRecoverDistance") * 100
+    for actor, rec in pairs(down) do
+      local at = Valid(actor) and Valid(rec.mesh) and Try(Call, rec.mesh, "K2_GetComponentLocation")
+      if at then
+        rec.x, rec.y = at.X, at.Y
+      end
+      local age, dx, dy = clock - rec.t, rec.x - here.X, rec.y - here.Y
+      if not at or age > MAX_DOWN_TIME or age >= MIN_DOWN and dx * dx + dy * dy > far * far then
+        GetUp(actor, rec)
+      end
+    end
+    if riding then
+      Scan(here, pawn)
+    end
+  end
+  if not riding then
+    return
+  end
+  -- The horse's speed, from how far it moved. Teleports and map loads are not riding speed.
+  local x, y, vx, vy = here.X, here.Y, 0, 0
+  if px and dt > 0 then
+    vx, vy = (x - px) / dt, (y - py) / dt
+    if vx * vx + vy * vy > 6000 * 6000 then
+      vx, vy = 0, 0
+    end
+  end
+  px, py = x, y
+  -- The top speed of the last moment counts: bumping into a character's capsule slows the horse
+  -- before it reaches them.
+  local v2 = vx * vx + vy * vy
+  if v2 >= fast2 or clock - fastAt > FAST_MEMORY then
+    fastX, fastY, fast2, fastAt = vx, vy, v2, clock
+  end
+  local min = Config.Number("RagdollMinSpeed")
+  if fast2 < min * min or fast2 < 1 then
+    return
+  end
+  for _, e in ipairs(near) do
+    local dx, dy = e.x - x, e.y - y
+    if dx * dx + dy * dy < CLOSE * CLOSE and not down[e.actor] and not skip[e.rig.kind] then
+      Hit(e.actor, e.rig, here, fastX, fastY)
+      if down[e.actor] then
+        break -- one a frame: making a ragdoll takes a moment, a group falling at once would stall the frame
+      end
+    end
+  end
+  -- Riding over someone who is down already kicks them along.
+  for _, rec in pairs(down) do
+    local dx, dy = rec.x - x, rec.y - y
+    if dx * dx + dy * dy < KICK * KICK and clock - rec.kicked >= KICK_AGAIN and Valid(rec.mesh) then
+      local at = Try(Call, rec.mesh, "K2_GetComponentLocation")
+      if at and InReach(at, here, fastX, fastY) then
+        rec.kicked = clock
+        pcall(Throw, rec.mesh, at, here, fastX, fastY, KICK_STRENGTH)
+      end
+    end
+  end
+end
+
+function R.Tick(dt, riding)
+  clock = clock + (dt or 0)
+  if off or not Config.Flag("Ragdolls") then
+    return
+  end
+  if not riding then
+    if px then
+      px, near = nil, {} -- dismounted: forget the horse's speed and who was around
+    end
+    if downCount == 0 then
+      return -- on foot with nobody down: nothing to do
+    end
+  end
+  if not pcall(Step, dt, riding) then
+    off = true
+    for actor, rec in pairs(down) do
+      pcall(GetUp, actor, rec) -- everyone still down gets up
+    end
+  end
+end
+
+return R

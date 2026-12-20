@@ -1,0 +1,667 @@
+-- Offline test: runs the game's real (compiled) scripts through the MoreLikeAAA wrappers against
+-- stand-ins for the engine.
+--   luarun test.lua <dir holding the staged .luac files>
+local dir = assert(arg[1], "usage: test.lua <script dir>")
+package.path = dir .. "/?.luac"
+
+-- The only file the mod writes is its settings file in the game's Saved folder, through the
+-- game's own file functions (Saved = its text). It opens no file itself: Opened lists any try.
+local Saved
+local Opened = {}
+local PathUtil = {DirectoryType = {Saved = 2}}
+local function Files(config)
+  Saved = config
+  return {
+    LoadFileToString = function(_, name) return Saved or "" end,
+    SaveStringToFile = function(_, name, text, where)
+      assert(name == "MoreLikeAAA.txt" and where == PathUtil.DirectoryType.Saved, "unexpected file in the game folder: " .. name)
+      Saved = text
+    end,
+  }
+end
+io.open = function(path) Opened[#Opened + 1] = tostring(path) end
+
+-- A fresh game: the mod's modules and the wrapped game scripts load again.
+local function Fresh(globals)
+  for name in pairs(package.loaded) do
+    if name:match("^MoreLikeAAA_") or name:match("^[cs]_") then
+      package.loaded[name] = nil
+    end
+  end
+  UE, _SP = globals.UE, globals._SP
+end
+
+---------------------------------------------------------------------------------------------
+-- 1. World markers: only objective markers are hidden.
+---------------------------------------------------------------------------------------------
+do
+  local function LinkedList()
+    local order, vals = {}, {}
+    return setmetatable({}, {__index = {
+      add = function(self, k, v) if vals[k] == nil then order[#order + 1] = k end vals[k] = v end,
+      remove = function(self, k)
+        if vals[k] == nil then return end
+        vals[k] = nil
+        for i, o in ipairs(order) do if o == k then table.remove(order, i) break end end
+      end,
+      pop = function(self)
+        local k = table.remove(order, 1)
+        if k == nil then return nil end
+        local v = vals[k]; vals[k] = nil
+        return k, v
+      end,
+      count = function() return #order end,
+    }})
+  end
+  local Pool = {}
+  function Pool:new() return setmetatable({}, {__index = {PopObject = function() return {} end, PushObject = function() end}}) end
+
+  local Created = {}
+  local Manager = {TrackControllerIDToTrackIDMap = {}}
+  function Manager:RequestCreateNavigationTrack(Style, X, Y, Z, NavType)
+    Created[#Created + 1] = NavType
+    return {1000 + NavType}
+  end
+  function Manager:RequestDestroyNavigationTrack() end
+
+  local Points = {}
+  for NavType = 1, 32 do
+    Points[NavType] = {NavType = NavType, NavUniqueID = "p" .. NavType, PointID = NavType,
+      UIWorldLocation = {X = 1, Y = 2, Z = 3}}
+  end
+  local NavSys = {SubModuleConfig = {NavUIDefaultType = 1}}
+  function NavSys:GetNavTypeConfigByNavType(NavType) return {UIType = NavType} end
+  function NavSys:RefreshNavPointsCurrentWorld(_, Out)
+    for i = 1, #Points do Out[i] = Points[i] end
+    return true
+  end
+
+  Fresh{
+    UE = {USPUIFunctionLibrary = {}, EWorldState = {EWS_Fight = 2}},
+    _SP = {
+      MakeClass = function() return {} end,
+      CommonDefine = {LuaFilePath = {}},
+      SPUtil = {ResetTable = function(t) for k in pairs(t) do t[k] = nil end end},
+      DeclarationUtil = {LuaDoublyLinkedList = LinkedList},
+      BaseType = {SimpleObjectPool = Pool},
+      Logger = {LogError = function(...) error(string.format(...)) end},
+    },
+  }
+  local C = require("s_CSM_NT_NavigationUISystem")
+  local S = setmetatable({}, {__index = C})
+  function S:GetSubModuleOtherSystem(name) assert(name == "NavigationTrackManager") return Manager end
+  S.ParentSubModule = {GetViewModel = function() return nil end}
+  S:OnConstruct()
+  S.NavSys = NavSys
+  for _ = 1, 64 do S:OnFastCoreTick(0.016) end -- the game creates at most one widget per frame
+
+  local Hidden = {[1] = true, [2] = true, [6] = true, [9] = true, [22] = true, [28] = true}
+  local Expected = {}
+  for NavType = 1, 32 do
+    if not Hidden[NavType] then Expected[#Expected + 1] = NavType end
+  end
+  table.sort(Created)
+  assert(table.concat(Created, ",") == table.concat(Expected, ","),
+    "widgets created for: " .. table.concat(Created, ","))
+  S:PlayPointsAnim()  -- called by the quest systems; must cope with the hidden points
+  print("OK markers: floating markers created only for NavTypes " .. table.concat(Created, ","))
+end
+
+---------------------------------------------------------------------------------------------
+-- 2. Control hints: generic ones hidden, context ones kept.
+---------------------------------------------------------------------------------------------
+do
+  -- The game's tables (decoded from c_operationtable / c_operationentrytable).
+  local OperationTable = {
+    {OperationType = 1, EntryList = {6, 4, 5, 32, 30, 23, 12}},   -- Normal (on foot)
+    {OperationType = 2, EntryList = {29, 2, 28, 30, 23, 12, 26}}, -- Ride
+    {OperationType = 14, EntryList = {16, 17, 2, 30, 12, 26}},    -- Falling
+  }
+  local Desc = {[4] = "Inspect", [5] = "SummonMount", [6] = "Grab", [7] = "Dash", [8] = "Walk", [9] = "Run",
+    [12] = "FunctionWheel", [19] = "Jump", [31] = "Vault", [2] = "Dismount", [3] = "Drift", [29] = "InspectRide",
+    [26] = "Camera", [16] = "FlyJump", [17] = "FlyRunWalk"}
+  local Entries = {}
+  for id, d in pairs(Desc) do Entries[id] = {ID = id, DescID = d, OperationText = "<key/>"} end
+  Entries[4].SystemFunctionType, Entries[5].SystemFunctionType, Entries[6].SystemFunctionType = 2, 4, 1
+  Entries[12].SystemFunctionType, Entries[29].SystemFunctionType = 60, 374
+  Entries[23] = {ID = 23, CheckFunctionName = "CheckWalkOrRun", bNeedTickCheckFunction = 1}
+  Entries[28] = {ID = 28, CheckFunctionName = "CheckCanHorseDrift", bNeedTickCheckFunction = 1}
+  Entries[30] = {ID = 30, CheckFunctionName = "CheckCanSprint"}
+  Entries[32] = {ID = 32, CheckFunctionName = "CheckJumpType", bNeedTickCheckFunction = 1}
+
+  local SF = {BanSprint = 100, JustWalk = 101, JustRun = 102, Sprint = 400, Jump = 252}
+  local Banned = {[100] = true, [101] = true, [102] = true}
+  local CanVault = false
+
+  local function Run(config, OperationType)
+    Fresh{
+      UE = {ESlateVisibility = {Collapsed = 1, SelfHitTestInvisible = 4}},
+      _SP = {
+        MakeClass = function() return {} end,
+        CommonDefine = {LuaFilePath = {}},
+        Logger = {Log = function() end, LogWarn = function(...) error(table.concat({...}, " ")) end},
+        DataManager = {
+          DBConfig = {TableType = {C_OperationTable = "op", C_OperationEntryTable = "entry"}},
+          DataEnumTypeConfig = {OperationType = {Normal = 1}, SystemFunctionType = SF},
+          GetTable = function(_, t) return t == "op" and OperationTable or Entries end,
+        },
+        SystemFunctionController = {
+          IsSystemFunctionEnable = function(_, t) return not Banned[t] end,
+          IsSystemFunctionUnlock = function() return true end,
+          IsSystemFunctionValid = function() return true end,
+        },
+        GameSettingSystem = {GetCurrentInputDevice = function() return 1 end},
+        RichTextUtil = {TryRichTextConversation = function() return "F" end},
+        SPUtil = {clone = function(t) return t end, TableIsSame = function(a, b)
+          return table.concat(a or {}, ",") == table.concat(b or {}, ",") end},
+        LoadManager = Files(config),
+        PathUtil = PathUtil,
+      },
+    }
+    local C = require("c_UMG_Common_Operation")
+    local S = setmetatable({}, {__index = C})
+    S.OperationTypeMap, S.OperationEntryMap, S.DynamicalOperationMap = {}, {}, {}
+    S.MaxOperationCount, S.OperationTextCacheMap = 7, {}
+    S.CurOperationType = OperationType or 1
+    S.SpecialMoveSystem_CPP = {IsVaultOrMantleManualValid = function() return CanVault end}
+    S.CharacterInfoFacade = {GetCharacterWalkMode = function() return false end,
+      GetRidingCanEnterDrift = function() return true, true end}
+    local Shown, Vis = {}, {}
+    function S:SetWidgetLuaBindingLocalizedText(name, desc) Shown[tonumber(name:match("%d+$"))] = desc end
+    function S:SetWidgetLuaBindingValue(name, v)
+      if name:match("^Vis_") then Vis[tonumber(name:match("%d+$"))] = v end
+    end
+    S:InitConfig()
+    S:UpdateOperation()
+    local list = {}
+    for i = 7, 1, -1 do -- the game fills slot 7 first
+      if Vis[i] == 4 then list[#list + 1] = Shown[i] end
+    end
+    return table.concat(list, " "), S
+  end
+
+  local function Expect(got, want, what)
+    assert(got == want, what .. ": got '" .. got .. "', want '" .. want .. "'")
+  end
+  Expect(Run(nil), "Grab Inspect", "on foot, default settings")
+  assert(Saved:match("HideHints Jump Dash WalkRun FunctionWheel SummonMount"), "default settings file not written")
+  CanVault = true
+  Expect(Run(nil), "Grab Inspect Vault", "on foot next to a ledge (vault is contextual)")
+  CanVault = false
+  Expect(Run(nil, 2), "InspectRide Dismount Drift Camera", "riding")
+  Expect(Run(nil, 14), "FlyJump FlyRunWalk Dismount Camera", "falling")
+  Expect(Run("HideHints\r\n"), "Grab Inspect SummonMount Jump Dash Walk FunctionWheel", "nothing hidden")
+  Expect(Run("HideHints Grab Inspect Jump # comment\nPromptGap"), "SummonMount Dash Walk FunctionWheel", "own list")
+  -- The per-frame check sees the same filtered lists, so it doesn't rebuild the hints every frame.
+  local _, S = Run(nil)
+  local rebuilt = false
+  local update = S.UpdateOperation
+  S.UpdateOperation = function(...) rebuilt = true return update(...) end
+  S:DynamicalCheckFunction()
+  assert(not rebuilt, "hints rebuilt every frame")
+  -- A list with nothing to hide is passed on as it is (no copy per frame).
+  local drift = S:CheckCanHorseDrift()
+  assert(#drift > 0 and select("#", S:CheckCanHorseDrift()) == 1, "check function results changed")
+  -- The interaction prompt is told how many hint rows show, and when the hints show at all.
+  local told = {}
+  require("MoreLikeAAA_Prompt").Hints = function(widget, count, shown) told[#told + 1] = count .. " " .. tostring(shown) end
+  S.WidgetBP = {}
+  S:OnShow()
+  S:OnHidden()
+  assert(table.concat(told, ", ") == "2 nil, 2 true, 2 false", "prompt told: " .. table.concat(told, ", "))
+  print("OK hints: on foot only 'Grab Inspect' (+ Vault at ledges); riding/falling context hints kept")
+
+  -------------------------------------------------------------------------------------------
+  -- 3. NPC knockdown, ticked by the hint widget: riding into a town NPC throws them down; they
+  --    get up out of sight.
+  -------------------------------------------------------------------------------------------
+  local Calls -- engine calls that change an NPC: {part name, function, arguments...}
+  local Events, Tick -- who went down or got up in which frame: "down SceneNPCActor_1 @4"
+  local function Record(o, ...)
+    for _, k in ipairs({...}) do
+      o[k] = function(self, ...) Calls[#Calls + 1] = {self.name, k, ...} end
+    end
+  end
+  local function Arr(list)
+    return {Num = function() return #list end, Get = function(_, i) return list[i] end, Add = function(_, v) list[#list + 1] = v end}
+  end
+  local Classes = {}
+  local function Class(name)
+    Classes[name] = Classes[name] or {GetName = function() return name end}
+    return Classes[name]
+  end
+  local function PA(name) return {GetName = function() return name end, IsValid = function() return true end} end
+  local function Asset(name, pa) return {GetName = function() return name end, GetPhysicsAsset = function() return pa end} end
+  local BONES = {{"pelvis", 90}, {"head", 170}, {"foot", 10}} -- name, height: their middle is the pelvis
+  local function Mesh(name, actor, asset)
+    local m = {name = name, actor = actor, asset = asset, parent = actor.root, simulating = false}
+    Record(m, "SetPhysicsAsset", "SetCollisionObjectType", "SetCollisionResponseToAllChannels", "SetCollisionResponseToChannel",
+      "SetCollisionEnabled", "SetCollisionProfileName", "SetAllBodiesSimulatePhysics", "WakeAllRigidBodies",
+      "SetAllPhysicsLinearVelocity", "SetPhysicsLinearVelocity", "SetAllPhysicsAngularVelocityInDegrees", "K2_SetRelativeTransform")
+    function m:SetSimulatePhysics(on)
+      Calls[#Calls + 1] = {self.name, "SetSimulatePhysics", on}
+      Events[#Events + 1] = (on and "down " or "up ") .. self.actor.name .. " @" .. Tick
+      self.simulating = on
+      if on then self.at = self.lands end -- where the thrown body comes to rest
+    end
+    function m:K2_DetachFromComponent(...) Calls[#Calls + 1] = {self.name, "K2_DetachFromComponent", ...} self.parent = nil end
+    function m:K2_AttachToComponent(p, ...) Calls[#Calls + 1] = {self.name, "K2_AttachToComponent", p, ...} self.parent = p end
+    function m:GetName() return self.name end
+    function m:IsValid() return true end
+    function m:GetSkeletalMeshAsset() return self.asset end
+    function m:GetNumBones() return #BONES end
+    function m:GetBoneName(i) return BONES[i + 1][1] end
+    function m:GetSocketLocation(bone)
+      local l = self:K2_GetComponentLocation()
+      for _, b in ipairs(BONES) do
+        if b[1] == bone then return {X = l.X, Y = l.Y, Z = l.Z + b[2]} end
+      end
+    end
+    function m:IsSimulatingPhysics() return self.simulating end
+    function m:GetRelativeTransform() return "saved-transform" end
+    function m:GetAttachParent() return self.parent end
+    function m:GetAttachSocketName() return "None" end
+    function m:GetCollisionProfileName() return "NoCollision" end
+    function m:GetCollisionEnabled() return 0 end
+    function m:K2_GetComponentLocation() return self.at or self.actor.loc end
+    return m
+  end
+  local function Actor(name, class, x, y)
+    local a = {name = name, loc = {X = x, Y = y or 0, Z = 0}}
+    a.root = {name = "DefaultRoot", IsValid = function() return true end}
+    function a:GetName() return self.name end
+    function a:GetClass() return Class(class) end
+    function a:IsValid() return true end
+    function a:K2_GetActorLocation() return self.loc end
+    function a:K2_GetRootComponent() return self.root end
+    function a:K2_GetComponentsByClass() return Arr(self.meshes) end
+    return a
+  end
+  -- A townsperson: a leader mesh without a physics asset, a body mesh with one (PA_Body11).
+  local BodyPA = PA("PA_Body11")
+  local function Townsperson(name, x, y, noPA)
+    local a = Actor(name, "SceneNPCActor", x, y)
+    a.meshes = {Mesh("LeaderMesh", a, Asset("SK_D_Man_Master")), Mesh("Body", a, Asset("SK_D_Man_Body11", not noPA and BodyPA or nil))}
+    return a
+  end
+  -- Someone walking a route: a character with a capsule and a body mesh with its own physics asset.
+  local function Patroller(name, x)
+    local a = Actor(name, "PatrolNPC", x)
+    a.pawn = true
+    a.root = {name = "CollisionCylinder", responses = {[2] = 2, [6] = 2}, IsValid = function() return true end,
+      GetCollisionEnabled = function() return 3 end}
+    function a.root:GetCollisionResponseToChannel(ch) return self.responses[ch] end
+    function a.root:SetCollisionResponseToChannel(ch, r)
+      Calls[#Calls + 1] = {self.name, "SetCollisionResponseToChannel", ch, r}
+      self.responses[ch] = r
+    end
+    a.Mesh = Mesh("CharacterMesh0", a, Asset("SK_Maid01", PA("PA_Maid01")))
+    a.meshes = {a.Mesh}
+    return a
+  end
+
+  -- Rides the horse along +X from 0 at `speed` cm/s for `seconds`, past a townsperson at 5 m and
+  -- a story NPC at 3 m (or whoever `setup` puts there), 10 frames a second. Returns the calls
+  -- and the events, "; " between them.
+  local PawnLookups, Asked
+  local function Ride(config, speed, seconds, setup, riding)
+    local _, S = Run(config, 2)
+    local horse = {loc = {X = 0, Y = 0, Z = 0}}
+    function horse:K2_GetActorLocation() return {X = self.loc.X, Y = self.loc.Y, Z = self.loc.Z} end
+    function horse:GetClass() return Class("SPCharacter_VehicleHorse") end
+    local people = {Townsperson("SceneNPCActor_1", 500), Actor("StoryActor_1", "PlotActorStory", 300)}
+    people[2].meshes = {}
+    if setup then setup(people) end
+    for _, k in ipairs({"APlotActorBase", "APawn", "USkeletalMeshComponent"}) do
+      UE[k] = {StaticClass = function() return k end}
+    end
+    UE.AActor = {}
+    UE.TArray = function() return Arr({}) end
+    UE.UGameplayStatics = {
+      GetAllActorsOfClass = function(_, c, out) -- all pawns, all placed actors, or one class
+        Asked[#Asked + 1] = type(c) == "table" and c:GetName() or c
+        if c == "APawn" then out:Add(horse) end
+        for _, a in ipairs(people) do
+          if c == a:GetClass() or c == (a.pawn and "APawn" or "APlotActorBase") then out:Add(a) end
+        end
+      end,
+      GetPlayerPawn = function() PawnLookups = PawnLookups + 1 return horse end,
+    }
+    UE.ECollisionChannel = {ECC_Pawn = 2, ECC_Vehicle = 6, ECC_PhysicsBody = 4, ECC_Camera = 7}
+    UE.ECollisionResponse = {ECR_Ignore = 0, ECR_Block = 2}
+    UE.ECollisionEnabled = {NoCollision = 0, QueryAndPhysics = 3}
+    UE.EAttachmentRule = {KeepRelative = 0}
+    UE.EDetachmentRule = {KeepWorld = 1}
+    UE.FVector = function(x, y, z) return {X = x, Y = y, Z = z} end
+    UE.FHitResult = function() return {} end
+    _SP.GetWorld = function() return {} end
+    _SP.ModuleManager = {CurrentModuleType = 0}
+    _SP.CommonDefine.ModuleType = {HorseRace = 99}
+    local OT = _SP.DataManager.DataEnumTypeConfig.OperationType
+    OT.Ride, OT.FlyingHorse, OT.FallingHorse, OT.Falling = 2, 4, 5, 14
+    S.RoleManagerSystem = {Vr_IsFalling = function() return false end}
+    S.RoleManagerModule = {GetRidingStateDetail = function() return riding ~= false, false, true end}
+    Calls, Events, PawnLookups, Asked = {}, {}, 0, {}
+    for tick = 1, math.floor(seconds * 10 + 0.5) do
+      Tick = tick
+      S:OnCoreTick(0.1)
+      horse.loc.X = horse.loc.X + speed * 0.1
+    end
+    return Calls, table.concat(Events, "; ")
+  end
+  -- Was this call made? Table arguments match when they hold the given fields.
+  local function Find(calls, ...)
+    local want = table.pack(...)
+    for _, c in ipairs(calls) do
+      local same = true
+      for i = 1, want.n do
+        local a, b = c[i], want[i]
+        if type(a) == "table" and type(b) == "table" then
+          for k, v in pairs(b) do if a[k] ~= v then same = false end end
+        elseif a ~= b then
+          same = false
+        end
+      end
+      if same then return c end
+    end
+  end
+  local function Throws(calls)
+    local list = {}
+    for _, c in ipairs(calls) do
+      if c[2] == "SetAllPhysicsLinearVelocity" then list[#list + 1] = c[3] end
+    end
+    return list
+  end
+
+  -- Galloping (10 m/s) through a townsperson and past a story NPC; then 30+ m on.
+  local calls, events = Ride(nil, 1000, 6)
+  assert(events:match("^down SceneNPCActor_1 @4; up SceneNPCActor_1 @%d+$"), "wrong knockdowns: " .. events)
+  assert(Find(calls, "LeaderMesh", "SetPhysicsAsset", BodyPA, true), "body physics asset not lent to the leader mesh")
+  assert(Find(calls, "LeaderMesh", "SetCollisionResponseToChannel", 2, 0) and Find(calls, "LeaderMesh", "SetCollisionResponseToChannel", 6, 0),
+    "ragdoll would block the horse")
+  assert(Find(calls, "LeaderMesh", "K2_DetachFromComponent", 1, 1, 1, true), "body not detached from the NPC")
+  -- Thrown on with the horse (hit dead centre), harder and higher within limits, and turning:
+  -- the middle of the body moves like the whole, head and feet differ (head or feet first).
+  local all = Throws(calls)[1]
+  assert(all.X >= 525 and all.X <= 770 and all.Y == 0 and all.Z >= all.X * 0.15 and all.Z <= all.X * 0.45, "throw " .. all.X .. " " .. all.Y .. " " .. all.Z)
+  local bone = {}
+  for _, c in ipairs(calls) do
+    if c[2] == "SetPhysicsLinearVelocity" then bone[c[5]] = c[3] end
+  end
+  assert(math.abs(bone.pelvis.X - all.X) < 1e-6 and math.abs(bone.pelvis.Z - all.Z) < 1e-6, "the body's middle is not thrown like the whole")
+  assert(math.abs(bone.head.X - bone.foot.X) > 100, "not tumbling: head " .. bone.head.X .. ", foot " .. bone.foot.X)
+  -- Got up once 25 m away: physics off, collision and attachment back as they were.
+  assert(Find(calls, "LeaderMesh", "SetSimulatePhysics", false) and Find(calls, "LeaderMesh", "SetCollisionProfileName", "NoCollision")
+    and Find(calls, "LeaderMesh", "SetCollisionEnabled", 0) and Find(calls, "LeaderMesh", "K2_SetRelativeTransform", "saved-transform")
+    and Find(calls, "LeaderMesh", "K2_AttachToComponent", {name = "DefaultRoot"}, "None", 0, 0, 0, true), "not restored")
+  for _, c in ipairs(calls) do
+    assert(c[1] == "LeaderMesh", "touched " .. tostring(c[1]) .. " " .. tostring(c[2]))
+  end
+  -- The horse's whole front counts: they fall as its nose reaches them (2 m ahead of its middle),
+  -- its shoulder clips someone 1.3 m off its path, someone 1.5 m off is missed.
+  local _, nose = Ride(nil, 1000, 0.4)
+  assert(nose == "down SceneNPCActor_1 @4", "not knocked down by the horse's nose: " .. nose)
+  local _, clipped = Ride(nil, 1000, 1, function(p) p[1].loc.Y = 130 end)
+  assert(clipped:match("^down SceneNPCActor_1 @%d$"), "someone at the horse's shoulder slipped through: " .. clipped)
+  local _, missed = Ride(nil, 1000, 1, function(p) p[1].loc.Y = 150 end)
+  assert(missed == "", "knocked down out of reach: " .. missed)
+  -- A group reached in the same frame falls one per frame (making a ragdoll takes a moment).
+  local _, group = Ride(nil, 1000, 1, function(p) p[2] = Townsperson("SceneNPCActor_2", 500, 50) end)
+  assert(group == "down SceneNPCActor_1 @4; down SceneNPCActor_2 @5", "group not knocked down one per frame: " .. group)
+  -- No limit on how many lie there: a row of 12 all fall and stay down. The backup: after 2
+  -- minutes they get up even if you never got far enough away.
+  local _, row = Ride(nil, 1000, 2, function(p)
+    for i = 1, 12 do p[i] = Townsperson("SceneNPCActor_Row" .. i, 500 + i * 100) end
+  end)
+  assert(select(2, row:gsub("down", "")) == 12 and not row:match("up"), "not 12 down at once: " .. row)
+  local _, long = Ride("RagdollRecoverDistance 100000", 1000, 130)
+  assert(long:match("^down SceneNPCActor_1 @4; up SceneNPCActor_1 @12%d%d$"), "no getting up after 2 minutes: " .. long)
+  -- No two falls alike; someone clipped on one side flies out to that side; a trot throws softer.
+  local seen = {}
+  for seed = 1, 6 do
+    math.randomseed(seed)
+    local v = Throws(Ride(nil, 1000, 1))[1]
+    seen[string.format("%.0f %.0f", v.X, v.Z)] = true
+  end
+  assert(next(seen, next(seen, next(seen))), "falls look alike")
+  for _, y in ipairs({60, -60}) do
+    local v = Throws(Ride(nil, 1000, 1, function(p) p[1].loc.Y = y end))[1]
+    assert(v.Y * y > 0, "not thrown to their side: " .. v.Y)
+  end
+  local trot = Throws(Ride(nil, 500, 2))[1]
+  assert(trot.X >= 262 and trot.X <= 385, "a trot throws as hard as a gallop: " .. trot.X)
+  -- Riding over the body again kicks it along, softer.
+  local kicks = Throws(Ride(nil, 1000, 3, function(p) p[1].meshes[1].lands = {X = 1500, Y = 0, Z = 0} end))
+  assert(#kicks == 2 and kicks[2].X >= 315 and kicks[2].X <= 462, "body not kicked along: " .. #kicks)
+  -- Someone walking a route (a character): capsule lets the horse through while down, own physics asset.
+  local maid
+  local maidCalls, maidEvents = Ride(nil, 1000, 6, function(p)
+    maid = Patroller("PatrolNPC_7", 500)
+    p[1], p[2] = maid, nil
+  end)
+  assert(maidEvents:match("^down PatrolNPC_7 @4; up PatrolNPC_7 @%d+$"), "patroller not knocked down and back up: " .. maidEvents)
+  assert(Find(maidCalls, "CollisionCylinder", "SetCollisionResponseToChannel", 2, 0) and Find(maidCalls, "CollisionCylinder", "SetCollisionResponseToChannel", 6, 0)
+    and not Find(maidCalls, "CharacterMesh0", "SetPhysicsAsset"), "patroller ragdoll")
+  assert(maid.root.responses[2] == 2 and maid.root.responses[6] == 2 and maid.Mesh.parent == maid.root, "patroller not restored")
+  -- Once a townsperson and a patroller have been seen, the world is asked for just their classes
+  -- (not for every pawn and placed actor), and both still fall.
+  local _, both = Ride(nil, 1000, 2, function(p) p[2] = Patroller("PatrolNPC_7", 900) end)
+  assert(both == "down SceneNPCActor_1 @4; down PatrolNPC_7 @8", "not both knocked down: " .. both)
+  local asked = table.concat(Asked, " ")
+  assert(#Asked == 8 and asked:match("^APawn APlotActorBase ") and select(2, asked:gsub("SceneNPCActor", "")) == 3
+    and select(2, asked:gsub("PatrolNPC", "")) == 3, "the world was asked for: " .. asked)
+  -- Leaving a kind out of RagdollWho leaves it standing.
+  local _, left = Ride("RagdollWho SceneNPCActor", 1000, 6, function(p) p[1], p[2] = Patroller("PatrolNPC_7", 500), nil end)
+  assert(left == "", "RagdollWho ignored: " .. left)
+  -- A townsperson without a physics asset borrows one seen on another nearby (off the path here).
+  local borrowCalls, borrowed = Ride(nil, 1000, 2, function(p)
+    p[1], p[2] = Townsperson("SceneNPCActor_Plain", 500, 0, true), Townsperson("SceneNPCActor_Far", 500, 1500)
+  end)
+  assert(borrowed == "down SceneNPCActor_Plain @4" and Find(borrowCalls, "LeaderMesh", "SetPhysicsAsset", BodyPA, true),
+    "physics asset not borrowed: " .. borrowed)
+  -- With nothing to borrow nobody falls.
+  local _, none = Ride(nil, 1000, 2, function(p) p[1], p[2] = Townsperson("SceneNPCActor_Plain", 500, 0, true), nil end)
+  assert(none == "", "ragdolled without a physics asset: " .. none)
+  -- A named character (own model, not the shared SK_D_ townsfolk ones) is left standing, even with
+  -- its body away from where the actor is; models still loading are looked at again later.
+  local _, named = Ride(nil, 1000, 3, function(p)
+    local barley = Actor("SceneNPCActor_Barley", "SceneNPCActor", 500, 900)
+    barley.meshes = {Mesh("LeaderMesh", barley, Asset("SK_MyBarley")), Mesh("Body", barley, Asset("SK_MyBarley_Body01", BodyPA))}
+    barley.meshes[1].at = {X = 500, Y = 0, Z = 0}
+    local late = Townsperson("SceneNPCActor_Late", 1500)
+    local leader, looks = late.meshes[1], 0
+    function leader:GetSkeletalMeshAsset()
+      looks = looks + 1
+      return looks > 2 and self.asset or nil
+    end
+    p[1], p[2] = barley, late
+  end)
+  assert(named:match("^down SceneNPCActor_Late @%d+$"), "named character or late model: " .. named)
+  -- A physics asset that makes no bodies: undone at once, that kind left alone from then on.
+  local _, unfit = Ride(nil, 1000, 2, function(p)
+    p[1].meshes[1].IsSimulatingPhysics = function() return false end
+    p[2] = Townsperson("SceneNPCActor_2", 900)
+  end)
+  assert(unfit == "down SceneNPCActor_1 @4; up SceneNPCActor_1 @4", "unfit ragdoll: " .. unfit)
+  -- An engine error mid-knockdown: undone at once, the other kinds still fall, nothing stops.
+  local _, failed = Ride(nil, 1000, 3, function(p)
+    p[1].meshes[1].SetAllBodiesSimulatePhysics = function() error("physics said no") end
+    p[2] = Townsperson("SceneNPCActor_3", 900)
+    p[2].meshes[1].asset = Asset("SK_D_Woman_Master")
+  end)
+  assert(failed == "up SceneNPCActor_1 @4; down SceneNPCActor_3 @8", "errors not handled: " .. failed)
+  -- Still close by (1 s after the hit): stays down. Too slow, turned off, behind the horse: no hit.
+  local _, close = Ride(nil, 1000, 1.5)
+  assert(close == "down SceneNPCActor_1 @4", "got up while you were close: " .. close)
+  assert(select(2, Ride(nil, 300, 6)) == "", "walking pace knocked someone down")
+  assert(select(2, Ride("Ragdolls 0", 1000, 6)) == "", "knocked down although turned off")
+  assert(select(2, Ride(nil, -1000, 3, function(p) p[1].loc.X = -50 end)) == "", "knocked down someone behind the horse")
+  -- On foot the knockdown costs nothing: not even a look at where the player is.
+  Ride(nil, 1000, 3, nil, false)
+  assert(PawnLookups == 0 and #Calls == 0, "busy on foot: " .. PawnLookups .. " lookups")
+  print("OK knockdown: townspeople and patrollers, thrown by where and how fast they are hit, kicked along, restored out of sight; errors undone")
+end
+
+---------------------------------------------------------------------------------------------
+-- 5. Interaction prompt: bottom-right corner, right above the hints, following them.
+---------------------------------------------------------------------------------------------
+do
+  local function V(x, y) return {X = x, Y = y} end
+  -- Where a widget is drawn, given as the test reads it: gaps in UI units from its right, top and
+  -- bottom edge to the screen's right / bottom edge. The screen is 3200x2000 units at 0.8 px each.
+  local SCALE, W, H = 0.8, 3200, 2000
+  local function Drawn(right, top, bottom)
+    return {pos = V((W - right - 300) * SCALE, (H - top) * SCALE), size = V(300, top - bottom)}
+  end
+  local function Widget(name, parent, slot, geo)
+    local w = {name = name, parent = parent, Slot = slot, geo = geo}
+    function w:GetParent() return self.parent end
+    function w:IsValid() return true end
+    function w:GetCachedGeometry() return self.geo or {pos = V(0, 0), size = V(0, 0)} end
+    function w:SetRenderTransformPivot(p) self.pivot = p end
+    function w:SetRenderScale(s) self.scale = s end
+    return w
+  end
+  local function Slot()
+    local s = {HorizontalAlignment = 2, VerticalAlignment = 2, Padding = {Left = 300, Top = 40, Right = 0, Bottom = 0}, moves = 0}
+    function s:SetHorizontalAlignment(h) self.HorizontalAlignment = h end
+    function s:SetVerticalAlignment(v) self.VerticalAlignment = v end
+    function s:SetPadding(m) self.Padding, self.moves = m, self.moves + 1 end
+    return s
+  end
+  -- The game's layout: the list in the box SB_Root in the full-screen panel Overlay_0.
+  local function Layout(drawn)
+    local panel = Widget("Overlay_0", nil, nil, drawn and {pos = V(0, 0), size = V(W, H)})
+    local box = Widget("SB_Root", panel, Slot())
+    local view = Widget("UniFallView_Interacting", box, Slot())
+    return box, view
+  end
+
+  local Prompt
+  local function Open(config, box, view)
+    Fresh{
+      UE = {
+        USlateBlueprintLibrary = {
+          GetLocalSize = function(g) return g.size end,
+          LocalToAbsolute = function(g, p) return V(g.pos.X + p.X * SCALE, g.pos.Y + p.Y * SCALE) end,
+          AbsoluteToLocal = function(g, p) return V((p.X - g.pos.X) / SCALE, (p.Y - g.pos.Y) / SCALE) end,
+        },
+        EHorizontalAlignment = {HAlign_Right = 3},
+        EVerticalAlignment = {VAlign_Bottom = 3},
+        FMargin = function() return {Left = 0, Top = 0, Right = 0, Bottom = 0} end,
+        FVector2D = V,
+      },
+      _SP = {
+        MakeClass = function() return {} end,
+        CommonDefine = {LuaFilePath = {}},
+        Logger = {Log = function() end},
+        GameSettingSystem = {GetCurrentInputDevice = function() return 1 end,
+          RegisterInputDeviceChangedDelegate = function() return 1 end, UnRegisterInputDeviceChangedDelegate = function() end},
+        LoadManager = Files(config),
+        PathUtil = PathUtil,
+      },
+    }
+    local C = require("c_UMG_BigWorld_InteractingObject_MultiList_K3")
+    Prompt = require("MoreLikeAAA_Prompt")
+    local S = setmetatable({}, {__index = C})
+    S.WidgetBP = Widget("Prompt")
+    S.WidgetBP.UniFallView_Interacting = view
+    S.RemoveList, S.ItemCount, S.BindIndexMap = {}, 1, {}
+    S.UIActionSystem = {GetShowDataList = function() return {} end, SelectUIActionByHandleID = function() end}
+    function S:GetOtherSubModule() return nil end
+    function S:ResetAllInteractingEntryWidgets() end
+    function S:InvalidateDisplayPlayback() end
+    function S:DeviceTypeChange() end
+    S:OnShow()
+    return S
+  end
+  local function At(slot) return string.format("%.2f right, %.2f bottom", slot.Padding.Right, slot.Padding.Bottom) end
+  local function Expect(slot, want, what) assert(At(slot) == want, what .. ": list " .. At(slot) .. ", want " .. want) end
+  local function Hints(row) return {UMG_CommonActionEntry_Operation1 = row} end
+
+  -- a) Nothing drawn yet, no hints: on the hints' bottom line (40 from the screen's bottom), the
+  --    frame's end 60 from the right; both from the estimated insets (0.85 x 71 and x 63).
+  local box, view = Layout()
+  local S = Open(nil, box, view)
+  assert(view.Slot.HorizontalAlignment == 3 and view.Slot.VerticalAlignment == 3 and box.Slot.HorizontalAlignment == 3
+    and box.Slot.VerticalAlignment == 3, "list not aligned to the bottom-right corner")
+  assert(view.scale.X == 0.85 and view.pivot.X == 1 and view.pivot.Y == 1, "not shrunk toward the corner")
+  Expect(box.Slot, "-0.35 right, -13.55 bottom", "no hints")
+  -- It follows the hints at once: 2 rows (62 high, 8 apart) and the gap of 12 above them, 1 row,
+  -- hints hidden. A row count that doesn't change moves nothing.
+  Prompt.Hints(Hints(Widget("Row1")), 2, true)
+  Expect(box.Slot, "-0.35 right, 130.45 bottom", "2 hints")
+  local moves = box.Slot.moves
+  Prompt.Hints(Hints(Widget("Row1")), 2)
+  assert(box.Slot.moves == moves, "moved without a change")
+  Prompt.Hints(Hints(Widget("Row1")), 1)
+  Expect(box.Slot, "-0.35 right, 60.45 bottom", "1 hint")
+  Prompt.Hints(Hints(Widget("Row1")), 1, false)
+  Expect(box.Slot, "-0.35 right, -13.55 bottom", "hints hidden")
+  -- Closed: the hints no longer move it; opened again, it is where the hints are by then.
+  S:OnHidden()
+  Prompt.Hints(Hints(Widget("Row1")), 3, true)
+  Expect(box.Slot, "-0.35 right, -13.55 bottom", "moved while closed")
+  S:OnShow()
+  Expect(box.Slot, "-0.35 right, 200.45 bottom", "3 hints on opening")
+
+  -- b) On screen: the hint rows are where they are drawn (here 50 from the bottom, 60 high), and
+  --    after a moment the frame is measured inside the list (its end 60 before the list's right
+  --    edge, its visible bottom line 70 above the list's bottom) and the list put exactly.
+  box, view = Layout(true)
+  S = Open("PromptGap 20\nPromptRight 30", box, view)
+  local row = Hints(Widget("Row1", nil, nil, Drawn(77, 110, 50)))
+  Prompt.Hints(row, 2, true)
+  Expect(box.Slot, "-30.35 right, 144.45 bottom", "drawn hints") -- 50 + 2 x 68 - 8 + 20 = 198
+  view.geo = Drawn(10, 400, 100)
+  local frame = Widget("Image_Bg_Normal", nil, nil, Drawn(70, 258, 158)) -- 12% of its height is margin
+  S.BindIndexMap[{GetWidgetFromName = function(_, name) return name == "Image_Bg_Normal" and frame or nil end}] = 0
+  for _ = 1, 39 do Prompt.Tick() end
+  Expect(box.Slot, "-30.35 right, 144.45 bottom", "measured before the prompt stood still")
+  Prompt.Tick()
+  Expect(box.Slot, "-30.00 right, 128.00 bottom", "measured")
+  -- A second choice appears: other insets (estimated until measured), noticed without an event.
+  S.ItemCount = 2
+  Prompt.Tick()
+  Expect(box.Slot, "-30.35 right, 144.45 bottom", "2 choices")
+  S.ItemCount = 1
+  Prompt.Tick()
+  Expect(box.Slot, "-30.00 right, 128.00 bottom", "1 choice again")
+  moves = box.Slot.moves
+  for _ = 1, 200 do Prompt.Tick() end
+  assert(box.Slot.moves == moves, "moved while nothing changed")
+  -- An empty list (the game shows the prompt before it has choices) has no frame to measure:
+  -- nothing is looked up while it stands there.
+  local looks, geometry = 0, view.GetCachedGeometry
+  function view:GetCachedGeometry() looks = looks + 1 return geometry(self) end
+  S.ItemCount = 0
+  for _ = 1, 200 do Prompt.Tick() end
+  assert(looks == 0, "an empty prompt was measured " .. looks .. " times")
+
+  -- c) Turned off, an unknown layout, and an engine error leave the prompt alone and never break
+  --    the game's own functions.
+  box, view = Layout()
+  Open("PromptInCorner 0", box, view)
+  assert(box.Slot.HorizontalAlignment == 2 and box.Slot.Padding.Left == 300 and view.scale == nil, "moved although turned off")
+  box, view = Layout()
+  box.parent = nil
+  S = Open(nil, box, view)
+  assert(view.Slot.HorizontalAlignment == 2 and box.Slot.moves == 0, "unknown layout touched")
+  S:OnListInitFinished()
+  S:OnHidden()
+  box, view = Layout()
+  local tries = 0
+  function box.Slot:SetPadding() tries = tries + 1 error("engine said no") end
+  S = Open(nil, box, view)
+  S:OnShow()
+  Prompt.Hints(Hints(Widget("Row1")), 2, true)
+  Prompt.Tick()
+  assert(tries == 1, "kept moving a prompt the engine refused: " .. tries .. " tries")
+  print("OK prompt: bottom-right above the hints, follows them, measured on screen; off switch, unknown layout, errors")
+end
+
+---------------------------------------------------------------------------------------------
+-- 6. No logs: the mod opens no file of its own.
+---------------------------------------------------------------------------------------------
+assert(#Opened == 0, "the mod opened files: " .. table.concat(Opened, ", "))
+print("OK files: none opened; only the settings file is written, by the game's own file functions")

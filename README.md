@@ -1,0 +1,48 @@
+# Silver Palace mods
+
+Pak mods for Silver Palace (global PC client), installed by hand: no mod loader needed.
+
+| Mod | What it does |
+|---|---|
+| [MoreLikeAAA](MoreLikeAAA/README.md) | A HUD that stays out of the way, more like RDR2: no floating objective markers, the interaction prompt in the bottom-right corner above the control hints, generic control hints hidden. Ride your horse into town NPCs and they are thrown and fall (ragdoll). |
+| [ClarityFix](ClarityFix/README.md) | Sharper image without editing Engine.ini: no depth-of-field blur on distant scenery, no chromatic aberration, no film grain. |
+
+Each mod has a settings file in `<game>\SilverPalace\Saved`, created on first start.
+
+## Getting the paks
+
+The paks are not in this repository: each one carries a copy of the game scripts it wraps, taken
+from your own install when you build it. That also means a pak must be rebuilt after every game
+update, or old game code would run.
+
+1. Install Rust, then `cargo install --git https://github.com/trumank/repak repak_cli`, and run
+   `cargo build --release` in `common\tools\luarun` (a small Lua 5.4 runner for the tests).
+2. Put the game's main pak key (`0x` + 64 hex digits) in `common\aes-key.txt`. The community lists
+   it at https://github.com/formagGinoo/silverpalace-keys.
+3. Close the game and run:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File Update-Mods.ps1
+   ```
+
+   It rebuilds every mod from the game's current scripts, tests it against them, and installs it
+   into `<game>\SilverPalace\Mods\SpLocalContent\Content\Paks\WindowsClient`. A mod that no longer
+   fits the game is skipped with the reason and taken out of the game.
+
+If your game is not in `D:\Games\SilverPalaceLauncherGlobal\Silver Palace\SilverPalace`, set the
+environment variable `SILVERPALACE_DIR` to your `...\SilverPalace` folder first.
+
+Run step 3 again after every game update. To uninstall, delete the mod's pak from that folder.
+
+## How they work
+
+The game's UI and gameplay glue is Lua. A mod replaces a game script with a plain-Lua wrapper that
+loads the untouched original (shipped under another name) and adjusts one thing after it. The
+build checks that the functions a wrapper hooks still exist, so a game update that changes them
+fails the build instead of breaking the game. `common\Build-LuaWrapperPak.ps1` does the work for
+every mod.
+
+## Use at your own risk
+
+Silver Palace is an online game. These mods only change what your own client shows (HUD, graphics
+settings, NPC ragdolls on your screen), but modifying the game may be against its terms of service.

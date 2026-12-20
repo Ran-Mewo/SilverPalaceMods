@@ -1,0 +1,74 @@
+# MoreLikeAAA
+
+HUD changes that make Silver Palace feel less like a mobile gacha and more like RDR2:
+
+- **No floating objective markers** in the 3D view (icon + "104 m"): main/side quests, tracked
+  guide-NPC tasks, activities, hunts, wanted objectives. Other markers (map pins you track, NPCs,
+  fast travel, collectibles, encounters) stay. Minimap, big map and quest tracker are unchanged.
+- **Interaction prompt in the bottom-right corner** ("F | Talk", "F | Sit"...) instead of the
+  middle of the screen: right above the control hints, a bit smaller. It moves up and down with
+  them (down to their bottom line when no hints show) and keeps the game's look.
+- **Generic control hints hidden** (bottom right): Jump, Dash, Walk/Run, Function Wheel, Summon
+  Mount. Context hints stay: Grab, Inspect, vault/climb at ledges, riding, flying, exit inspect...
+- **NPC knockdown**: ride into a town NPC at speed and they are thrown and fall (ragdoll); they get
+  back up once you are out of sight. How they fall depends on the hit: where the horse caught them
+  (thrown out to that side, twisting), how fast it was (a trot topples, a gallop launches), head or
+  feet first, plus some chance. Riding over someone lying there kicks them along.
+  Who falls: townspeople standing around and people walking fixed routes (maids, enforcers). Not
+  the walking crowd (those are not real characters: nothing to ragdoll), named characters you can
+  talk to, companions or enemies.
+
+## Settings
+
+`<game>\SilverPalace\Saved\MoreLikeAAA.txt`, created on first start. Restart the game after editing;
+delete the file to get the defaults back.
+
+| Setting | Default | |
+|---|---|---|
+| `PromptInCorner` | `1` | prompt in the bottom-right corner above the control hints; `0` = where the game puts it |
+| `PromptScale` | `0.85` | prompt size (1 = the game's) |
+| `PromptGap` | `12` | space between the prompt and the topmost hint below it (UI units) |
+| `PromptRight` | `60` | space between the prompt's frame and the right screen edge (UI units). The frame fades out at that end; at 60 its visible end lines up with the hints. Smaller = further right |
+| `HideHints` | `Jump Dash WalkRun FunctionWheel SummonMount` | also possible: `Grab Inspect` |
+| `Ragdolls` | `1` | NPC knockdown on/off |
+| `RagdollWho` | `PatrolNPC SceneNPCActor` | which NPC kinds fall: `SceneNPCActor` = townspeople standing around, `PatrolNPC` = people walking routes |
+| `RagdollMinSpeed` | `400` | slowest horse speed that knocks people down (cm/s; gallop 1000+) |
+| `RagdollForce` | `0.7` | how hard they are thrown (1 = at the horse's speed) |
+| `RagdollRecoverDistance` | `25` | they get up once you are this many meters away (or after 2 min); no limit on how many lie there |
+
+## Install
+
+Build the pak (see Rebuild), close the game, copy `dist\MoreLikeAAA_99_P.pak` into
+`<game>\SilverPalace\Mods\SpLocalContent\Content\Paks\WindowsClient`, start the game.
+Uninstall: delete that file.
+
+## How it works
+
+Plain-Lua wrappers (`src\`) replace three game scripts; each loads the untouched original
+(shipped under a `MoreLikeAAA_*_Orig` name) and adjusts one thing:
+
+| Game script | Change |
+|---|---|
+| `s_CSM_NT_NavigationUISystem` | `RequestCreateNavigationTrack` returns nothing for objective NavTypes (`HIDDEN`) |
+| `c_UMG_BigWorld_InteractingObject_MultiList_K3` | after `OnShow` / `OnListInitFinished`, `MoreLikeAAA_Prompt` aligns the prompt list to the bottom-right and pads it to sit above the hints |
+| `c_UMG_Common_Operation` | filters the hint lists from the game's OperationTable and the `Check*` functions; its per-frame tick drives `MoreLikeAAA_Ragdoll` and tells `MoreLikeAAA_Prompt` how many hint rows show |
+
+`MoreLikeAAA_Config` holds the settings and the hook helper. The mod writes no logs. Cost per frame: a few
+comparisons on foot; while riding, one look at the player's position plus arithmetic, and every
+half second a look through the NPCs of the kinds that can fall (through all pawns and placed actors
+until both kinds have been seen once). Does not conflict with mods that replace
+`s_CSM_N_Navigation.luac` (DragoHorse, Solid Characters).
+
+## Rebuild
+
+After a game update run `..\Update-Mods.ps1` (rebuilds and reinstalls every mod). For this mod only:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 -Install
+```
+
+Needs `repak` (`cargo install --git https://github.com/trumank/repak repak_cli`). The build
+extracts the current originals from the game (newest downloaded script patch first), runs
+`test\test.lua` against them with `..\common\tools\luarun` (Lua 5.4 runner: `cargo build --release`
+there), and packs the result. The game's pak key goes in `..\common\aes-key.txt` (the community
+lists it at github.com/formagGinoo/silverpalace-keys).
