@@ -221,6 +221,7 @@ do
   Expect(Run(nil, 2), "InspectRide Dismount Drift Camera", "riding")
   Expect(Run(nil, 14), "FlyJump FlyRunWalk Dismount Camera", "falling")
   Expect(Run("HideHints\r\n"), "Grab Inspect SummonMount Jump Dash Walk FunctionWheel", "nothing hidden")
+  Expect(Run("HideHints 0"), "Grab Inspect SummonMount Jump Dash Walk FunctionWheel", "HideHints 0: nothing hidden")
   Expect(Run("HideHints Grab Inspect Jump # comment\nPromptGap"), "SummonMount Dash Walk FunctionWheel", "own list")
   -- The per-frame check sees the same filtered lists, so it doesn't rebuild the hints every frame.
   local _, S = Run(nil)

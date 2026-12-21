@@ -35,7 +35,7 @@ delete the file to get the defaults back.
 | `PromptScale` | `0.85` | prompt size (1 = the game's) |
 | `PromptGap` | `12` | space between the prompt and the topmost hint below it (UI units) |
 | `PromptRight` | `60` | space between the prompt's frame and the right screen edge (UI units). The frame fades out at that end; at 60 its visible end lines up with the hints. Smaller = further right |
-| `HideHints` | `Jump Dash WalkRun FunctionWheel SummonMount` | also possible: `Grab Inspect` |
+| `HideHints` | `Jump Dash WalkRun FunctionWheel SummonMount` | also possible: `Grab Inspect`; `0` = hide none, all the game's hints show |
 | `Ragdolls` | `1` | NPC knockdown on/off |
 | `RagdollWho` | `PatrolNPC SceneNPCActor` | which NPC kinds fall: `SceneNPCActor` = townspeople standing around, `PatrolNPC` = people walking routes |
 | `RagdollMinSpeed` | `400` | slowest horse speed that knocks people down (cm/s; gallop 1000+) |

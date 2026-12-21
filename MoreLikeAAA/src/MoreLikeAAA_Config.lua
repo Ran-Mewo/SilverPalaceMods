@@ -21,7 +21,8 @@ PromptRight 60
 
 # Control hints in the bottom-right corner to hide. Names you can use:
 #   Jump Dash WalkRun FunctionWheel SummonMount Grab Inspect
-# Context hints (vault, dismount, drift, exit inspect...) always stay.
+# 0 = hide none (all the game's hints show). Context hints (vault, dismount, drift, exit
+# inspect...) always stay.
 HideHints Jump Dash WalkRun FunctionWheel SummonMount
 
 # NPC knockdown: ride into a town NPC and they are thrown and fall over (ragdoll), then get back
