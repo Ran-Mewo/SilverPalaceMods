@@ -13,7 +13,9 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
 - **NPC knockdown**: ride into a town NPC at speed and they are thrown and fall (ragdoll); they get
   back up once you are out of sight. How they fall depends on the hit: where the horse caught them
   (thrown out to that side, twisting), how fast it was (a trot topples, a gallop launches), head or
-  feet first, plus some chance. Riding over someone lying there kicks them along.
+  feet first, plus some chance. Bodies on the ground are real physics objects: you, your horse,
+  other people and vehicles all bump into them and push them around, and riding over one kicks it
+  along. Nobody gets up while being pushed around.
   Who falls: townspeople standing around and people walking fixed routes (maids, enforcers). Not
   the walking crowd (those are not real characters: nothing to ragdoll), named characters you can
   talk to, companions or enemies.

@@ -318,7 +318,7 @@ do
   local function Patroller(name, x)
     local a = Actor(name, "PatrolNPC", x)
     a.pawn = true
-    a.root = {name = "CollisionCylinder", responses = {[2] = 2, [6] = 2}, IsValid = function() return true end,
+    a.root = {name = "CollisionCylinder", responses = {[2] = 2, [6] = 2, [4] = 2}, IsValid = function() return true end,
       GetCollisionEnabled = function() return 3 end}
     function a.root:GetCollisionResponseToChannel(ch) return self.responses[ch] end
     function a.root:SetCollisionResponseToChannel(ch, r)
@@ -407,8 +407,8 @@ do
   local calls, events = Ride(nil, 1000, 6)
   assert(events:match("^down SceneNPCActor_1 @4; up SceneNPCActor_1 @%d+$"), "wrong knockdowns: " .. events)
   assert(Find(calls, "LeaderMesh", "SetPhysicsAsset", BodyPA, true), "body physics asset not lent to the leader mesh")
-  assert(Find(calls, "LeaderMesh", "SetCollisionResponseToChannel", 2, 0) and Find(calls, "LeaderMesh", "SetCollisionResponseToChannel", 6, 0),
-    "ragdoll would block the horse")
+  assert(Find(calls, "LeaderMesh", "SetCollisionResponseToAllChannels", 2) and not Find(calls, "LeaderMesh", "SetCollisionResponseToChannel"),
+    "the body ignores something")
   assert(Find(calls, "LeaderMesh", "K2_DetachFromComponent", 1, 1, 1, true), "body not detached from the NPC")
   -- Thrown on with the horse (hit dead centre), harder and higher within limits, and turning:
   -- the middle of the body moves like the whole, head and feet differ (head or feet first).
@@ -446,6 +446,17 @@ do
   assert(select(2, row:gsub("down", "")) == 12 and not row:match("up"), "not 12 down at once: " .. row)
   local _, long = Ride("RagdollRecoverDistance 100000", 1000, 130)
   assert(long:match("^down SceneNPCActor_1 @4; up SceneNPCActor_1 @12%d%d$"), "no getting up after 2 minutes: " .. long)
+  -- A body pushed around (here moved 1 m every 10 s by something else) stays down: the 2 minutes
+  -- count from the last push.
+  local _, played = Ride("RagdollRecoverDistance 100000", 1000, 200, function(p)
+    local m, looks = p[1].meshes[1], 0
+    m.lands = {X = 1500, Y = 0, Z = 0}
+    function m:K2_GetComponentLocation()
+      looks = looks + 1
+      return self.at and {X = self.at.X + math.floor(looks / 200) * 100, Y = 0, Z = 0} or self.actor.loc
+    end
+  end)
+  assert(played == "down SceneNPCActor_1 @4", "got up while being pushed around: " .. played)
   -- No two falls alike; someone clipped on one side flies out to that side; a trot throws softer.
   local seen = {}
   for seed = 1, 6 do
@@ -463,7 +474,8 @@ do
   -- Riding over the body again kicks it along, softer.
   local kicks = Throws(Ride(nil, 1000, 3, function(p) p[1].meshes[1].lands = {X = 1500, Y = 0, Z = 0} end))
   assert(#kicks == 2 and kicks[2].X >= 315 and kicks[2].X <= 462, "body not kicked along: " .. #kicks)
-  -- Someone walking a route (a character): capsule lets the horse through while down, own physics asset.
+  -- Someone walking a route (a character): the capsule left where they stood lets everyone and the
+  -- body through while down; own physics asset.
   local maid
   local maidCalls, maidEvents = Ride(nil, 1000, 6, function(p)
     maid = Patroller("PatrolNPC_7", 500)
@@ -471,8 +483,10 @@ do
   end)
   assert(maidEvents:match("^down PatrolNPC_7 @4; up PatrolNPC_7 @%d+$"), "patroller not knocked down and back up: " .. maidEvents)
   assert(Find(maidCalls, "CollisionCylinder", "SetCollisionResponseToChannel", 2, 0) and Find(maidCalls, "CollisionCylinder", "SetCollisionResponseToChannel", 6, 0)
+    and Find(maidCalls, "CollisionCylinder", "SetCollisionResponseToChannel", 4, 0) and not Find(maidCalls, "CharacterMesh0", "SetCollisionResponseToChannel")
     and not Find(maidCalls, "CharacterMesh0", "SetPhysicsAsset"), "patroller ragdoll")
-  assert(maid.root.responses[2] == 2 and maid.root.responses[6] == 2 and maid.Mesh.parent == maid.root, "patroller not restored")
+  assert(maid.root.responses[2] == 2 and maid.root.responses[6] == 2 and maid.root.responses[4] == 2 and maid.Mesh.parent == maid.root,
+    "patroller not restored")
   -- A townsperson and a patroller both fall; every look goes through all pawns and placed actors.
   local _, both = Ride(nil, 1000, 2, function(p) p[2] = Patroller("PatrolNPC_7", 900) end)
   assert(both == "down SceneNPCActor_1 @4; down PatrolNPC_7 @8", "not both knocked down: " .. both)

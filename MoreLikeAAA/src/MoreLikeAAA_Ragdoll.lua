@@ -33,7 +33,8 @@ local HIT_NOSE = 150      -- cm: its body reaches this far ahead of its middle (
 local HIT_BACK = 30       -- cm: ...and this far behind it: someone already behind you is not hit
 local HIT_HEIGHT = 250    -- cm
 local MIN_DOWN = 3        -- s down at least
-local MAX_DOWN_TIME = 120 -- s down at most
+local MAX_DOWN_TIME = 120 -- s down at most, counted from the last time the body was moved
+local MOVED = 50          -- cm a body moves between two looks to count as pushed around
 local KICK_AGAIN = 0.8    -- s before a body on the ground can be kicked along again
 local KICK_STRENGTH = 0.6 -- of a first hit
 local FAST_MEMORY = 0.3   -- s the horse's top speed counts for
@@ -281,12 +282,12 @@ local function Knock(actor, rig, pa, at, here, vx, vy)
     profile = Try(Call, m, "GetCollisionProfileName"),
     collision = m:GetCollisionEnabled(),
   }
-  -- A character's capsule stays (it keeps standing on the ground) but lets the horse and the
-  -- player through while the body lies there: no invisible wall left standing.
+  -- A character's capsule stays where they stood (it keeps standing on the ground) but lets
+  -- everyone and every body through while the body lies elsewhere: no invisible pillar left.
   local root = Try(Call, actor, "K2_GetRootComponent")
   if root and root ~= m and Try(Call, root, "GetCollisionEnabled") then
     rec.capsule = root
-    for _, channel in ipairs({Channel.ECC_Pawn, Channel.ECC_Vehicle}) do
+    for _, channel in ipairs({Channel.ECC_Pawn, Channel.ECC_Vehicle, Channel.ECC_PhysicsBody}) do
       rec.responses[channel] = Try(Call, root, "GetCollisionResponseToChannel", channel)
     end
   end
@@ -303,11 +304,7 @@ local function Knock(actor, rig, pa, at, here, vx, vy)
     m:SetPhysicsAsset(pa, true)
   end
   m:SetCollisionObjectType(Channel.ECC_PhysicsBody)
-  m:SetCollisionResponseToAllChannels(Response.ECR_Block)
-  -- Not the horse or the player (they ride on), not the camera (no jitter on bodies).
-  for _, channel in ipairs({Channel.ECC_Pawn, Channel.ECC_Vehicle, Channel.ECC_Camera}) do
-    m:SetCollisionResponseToChannel(channel, Response.ECR_Ignore)
-  end
+  m:SetCollisionResponseToAllChannels(Response.ECR_Block) -- a body like any other: everyone and everything collides with it
   m:SetCollisionEnabled(UE.ECollisionEnabled.QueryAndPhysics)
   m:SetAllBodiesSimulatePhysics(true)
   m:SetSimulatePhysics(true)
@@ -397,6 +394,10 @@ local function Step(dt, riding)
     for actor, rec in pairs(down) do
       local at = Valid(actor) and Valid(rec.mesh) and Try(Call, rec.mesh, "K2_GetComponentLocation")
       if at then
+        local mx, my = at.X - rec.x, at.Y - rec.y
+        if mx * mx + my * my > MOVED * MOVED then
+          rec.t = clock -- pushed or kicked around: nobody gets up while being played with
+        end
         rec.x, rec.y = at.X, at.Y
       end
       local age, dx, dy = clock - rec.t, rec.x - here.X, rec.y - here.Y
