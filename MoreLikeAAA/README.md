@@ -11,11 +11,13 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
 - **Generic control hints hidden** (bottom right): Jump, Dash, Walk/Run, Function Wheel, Summon
   Mount. Context hints stay: Grab, Inspect, vault/climb at ledges, riding, flying, exit inspect...
 - **NPC knockdown**: ride into a town NPC at speed and they are thrown and fall (ragdoll); they get
-  back up once you are out of sight. How they fall depends on the hit: where the horse caught them
-  (thrown out to that side, twisting), how fast it was (a trot topples, a gallop launches), head or
-  feet first, plus some chance. Bodies on the ground are real physics objects: you, your horse,
-  other people and vehicles all bump into them and push them around, and riding over one kicks it
-  along. Nobody gets up while being pushed around.
+  back up once you are out of sight. The hit is a physical collision: every body part the horse's
+  chest strikes gets the push a real impact gives it, by the speed it closes in at, the direction
+  the chest faces there, horse against body weight, bounce and friction. A head-on hit shoves the
+  torso while the legs lag, a side clip throws them out and spins them, a gallop hits twice as hard
+  as a trot, someone walking keeps their motion. After that it is all the engine's simulation, and
+  bodies collide with everything: you, your horse, other people and vehicles push them around.
+  Nobody gets up while being pushed around.
   Who falls: townspeople standing around and people walking fixed routes (maids, enforcers). Not
   the walking crowd (those are not real characters: nothing to ragdoll), named characters you can
   talk to, companions or enemies.
@@ -35,7 +37,6 @@ delete the file to get the defaults back.
 | `Ragdolls` | `1` | NPC knockdown on/off |
 | `RagdollWho` | `PatrolNPC SceneNPCActor` | which NPC kinds fall: `SceneNPCActor` = townspeople standing around, `PatrolNPC` = people walking routes |
 | `RagdollMinSpeed` | `400` | slowest horse speed that knocks people down (cm/s; gallop 1000+) |
-| `RagdollForce` | `0.7` | how hard they are thrown (1 = at the horse's speed) |
 | `RagdollRecoverDistance` | `25` | they get up once you are this many meters away (or after 2 min); no limit on how many lie there |
 
 ## Debug logs
