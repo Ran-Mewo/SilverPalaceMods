@@ -844,6 +844,13 @@ do
   here.X = 11000
   Seats.Tick(1)
   assert(record.InstanceState == 4 and system.PendingList[ID], "claim not removed when far away")
+  -- Another map with the same claim system: the old map's claims go.
+  here.X = 0
+  Seats = Start(nil)
+  Seats.Tick(1)
+  UE.UGameplayStatics.GetCurrentLevelName = function() return "SP_OW_P" end
+  Seats.Tick(1)
+  assert(system.ClaimRecords[ID].InstanceState == 4 and system.PendingList[ID], "the old map's seats stayed")
   -- Seats 0: nothing is added.
   here.X = 0
   Seats = Start("Seats 0")

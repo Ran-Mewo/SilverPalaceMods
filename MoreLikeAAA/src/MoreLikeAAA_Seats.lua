@@ -22,7 +22,7 @@ local OFFICIAL = 150    -- cm: a placed seat this close to one of the game's own
 local FIRST_ID = 2000000000 -- claim IDs from here on are this mod's (the game's are 9-digit)
 local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
 
-local system, template, grid, seats, meshes -- the claim system and data of the current map
+local system, map, template, grid, seats, meshes -- the claim system, the map and its seats (grid nil: none)
 local active, fresh = {}, {}                -- claim ID -> seat index while this mod's claim exists; those whose prop may still show
 local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
 local nextLook, hooked, pause = 0, false, 0
@@ -35,6 +35,15 @@ end
 
 local function Ours(id)
   return type(id) == "number" and id >= FIRST_ID
+end
+
+-- Hands one of this mod's claims back to the claim system to remove.
+local function Drop(id)
+  local record = system.ClaimRecords[id]
+  if record then
+    record.InstanceState = UE.ESPLEInstancesState.Unload
+    system.PendingList[id] = true
+  end
 end
 
 -- The game's chairs heal the party once seated and report each sit; this mod's seats don't.
@@ -59,25 +68,34 @@ local function Hook()
 end
 
 -- The claim system of the world now loaded, the seats of its map, and a chair row to copy.
+-- Rebuilt when either changes. True when there are seats to look at.
 local function Setup()
   local module = _SP.ModuleManager.CurrentModule
   local claims = module and module:GetSubModule("ClaimModule")
   local sys = claims and claims.SubSystems and claims.SubSystems.ClaimSystem
-  if sys == system then
-    return system ~= nil
+  local level = sys and UE.UGameplayStatics.GetCurrentLevelName(_SP.GetWorld(), true)
+  if sys == system and level == map then
+    return grid ~= nil
   end
-  system, grid, active, fresh = sys, nil, {}, {}
+  if sys ~= system and sys then
+    -- This mod's claims are always "visible" (the game checks its own against level data).
+    local visible = sys.IsClaimVisible
+    sys.IsClaimVisible = function(self, id, ...)
+      return Ours(id) or visible(self, id, ...)
+    end
+  end
+  if sys == system and sys then
+    for id in pairs(active) do -- another map, same claim system: the old map's seats go
+      Drop(id)
+    end
+  end
+  system, map, grid, active, fresh = sys, level, nil, {}, {}
   if not sys then
     return false
   end
   if not hooked then
     hooked = true
     Hook()
-  end
-  -- This mod's claims are always "visible" (the game checks its own against level data).
-  local visible = sys.IsClaimVisible
-  sys.IsClaimVisible = function(self, id, ...)
-    return Ours(id) or visible(self, id, ...)
   end
   local Chair = _SP.DataManager.DataEnumTypeConfig.EClaimType.Chair
   local official = {} -- the game's own claims by grid cell
@@ -93,13 +111,13 @@ local function Setup()
     end
   end
   local data = require("MoreLikeAAA_SeatData")
-  local map = UE.UGameplayStatics.GetCurrentLevelName(_SP.GetWorld(), true)
-  seats, meshes, grid = data.maps[map], data.meshes, {}
+  seats, meshes = data.maps[map], data.meshes
   Log("map %s: %d seats, game chair entity %s", tostring(map), seats and #seats // 6 or 0, template and tostring(template.InteractingEntityID) or "none")
   if not (seats and template) then
     return false
   end
   -- Seats by grid cell, leaving out those where the game has its own.
+  grid = {}
   for i = 1, #seats, 6 do
     local x, y = seats[i + 1], seats[i + 2]
     local cx, cy = math.floor(x / CELL), math.floor(y / CELL)
@@ -186,11 +204,7 @@ local function Look(here)
     fresh[id] = true -- the game may have culled and remade its prop meanwhile: look again
     if (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 > DROP * DROP then
       active[id], fresh[id] = nil, nil
-      local record = system.ClaimRecords[id]
-      if record then
-        record.InstanceState = UE.ESPLEInstancesState.Unload -- the claim system removes it
-        system.PendingList[id] = true
-      end
+      Drop(id)
       dropped = dropped + 1
     end
   end
@@ -209,7 +223,7 @@ function S.Tick(dt)
     nextLook = nextLook - (dt or 0)
     if nextLook <= 0 then
       nextLook = LOOK
-      if not Setup() or not grid then
+      if not Setup() then
         return
       end
       local pawn = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0)
