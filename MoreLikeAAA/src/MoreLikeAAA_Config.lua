@@ -8,6 +8,10 @@ M.DEFAULTS = [[
 # MoreLikeAAA settings. "Name value"; text after # is ignored. Restart the game after editing.
 # Delete this file to get the defaults back on the next start.
 
+# Floating quest and objective markers in the 3D view (icon + distance): 1 = hidden, 0 = shown,
+# as in the game. The minimap, the big map and the quest tracker always show them.
+HideMarkers 1
+
 # Interaction prompt ("F | Sit"): 1 = bottom-right corner, right above the control hints, moving
 # up and down with them; 0 = where the game puts it (middle of the screen).
 PromptInCorner 1

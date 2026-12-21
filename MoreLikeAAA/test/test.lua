@@ -106,33 +106,45 @@ do
     return true
   end
 
-  Fresh{
-    UE = {USPUIFunctionLibrary = {}, EWorldState = {EWS_Fight = 2}},
-    _SP = {
-      MakeClass = function() return {} end,
-      CommonDefine = {LuaFilePath = {}},
-      SPUtil = {ResetTable = function(t) for k in pairs(t) do t[k] = nil end end},
-      DeclarationUtil = {LuaDoublyLinkedList = LinkedList},
-      BaseType = {SimpleObjectPool = Pool},
-      Logger = {LogError = function(...) error(string.format(...)) end},
-    },
-  }
-  local C = require("s_CSM_NT_NavigationUISystem")
-  local S = setmetatable({}, {__index = C})
-  function S:GetSubModuleOtherSystem(name) assert(name == "NavigationTrackManager") return Manager end
-  S.ParentSubModule = {GetViewModel = function() return nil end}
-  S:OnConstruct()
-  S.NavSys = NavSys
-  for _ = 1, 64 do S:OnFastCoreTick(0.016) end -- the game creates at most one widget per frame
+  -- The game's navigation UI system through the wrapper, with these settings: the NavTypes it
+  -- made widgets for.
+  local S
+  local function Run(config)
+    Created = {}
+    Fresh{
+      UE = {USPUIFunctionLibrary = {}, EWorldState = {EWS_Fight = 2}},
+      _SP = {
+        MakeClass = function() return {} end,
+        CommonDefine = {LuaFilePath = {}},
+        SPUtil = {ResetTable = function(t) for k in pairs(t) do t[k] = nil end end},
+        DeclarationUtil = {LuaDoublyLinkedList = LinkedList},
+        BaseType = {SimpleObjectPool = Pool},
+        Logger = {LogError = function(...) error(string.format(...)) end},
+        LoadManager = Files(config), PathUtil = PathUtil,
+      },
+    }
+    local C = require("s_CSM_NT_NavigationUISystem")
+    S = setmetatable({}, {__index = C})
+    function S:GetSubModuleOtherSystem(name) assert(name == "NavigationTrackManager") return Manager end
+    S.ParentSubModule = {GetViewModel = function() return nil end}
+    S:OnConstruct()
+    S.NavSys = NavSys
+    for _ = 1, 64 do S:OnFastCoreTick(0.016) end -- the game creates at most one widget per frame
+    table.sort(Created)
+    return table.concat(Created, ",")
+  end
 
   local Hidden = {[1] = true, [2] = true, [6] = true, [9] = true, [22] = true, [28] = true}
-  local Expected = {}
+  local Expected, All = {}, {}
   for NavType = 1, 32 do
+    All[#All + 1] = NavType
     if not Hidden[NavType] then Expected[#Expected + 1] = NavType end
   end
-  table.sort(Created)
-  assert(table.concat(Created, ",") == table.concat(Expected, ","),
-    "widgets created for: " .. table.concat(Created, ","))
+  -- HideMarkers 0: every marker shows, as in the game.
+  local all = Run("HideMarkers 0")
+  assert(all == table.concat(All, ","), "HideMarkers 0 still hid markers: " .. all)
+  local made = Run(nil)
+  assert(made == table.concat(Expected, ","), "widgets created for: " .. made)
   S:PlayPointsAnim()  -- called by the quest systems; must cope with the hidden points
   print("OK markers: floating markers created only for NavTypes " .. table.concat(Created, ","))
 end

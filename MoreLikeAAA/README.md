@@ -31,6 +31,7 @@ delete the file to get the defaults back.
 
 | Setting | Default | |
 |---|---|---|
+| `HideMarkers` | `1` | floating quest and objective markers in the 3D view hidden; `0` = shown, as in the game |
 | `PromptInCorner` | `1` | prompt in the bottom-right corner above the control hints; `0` = where the game puts it |
 | `PromptScale` | `0.85` | prompt size (1 = the game's) |
 | `PromptGap` | `12` | space between the prompt and the topmost hint below it (UI units) |
