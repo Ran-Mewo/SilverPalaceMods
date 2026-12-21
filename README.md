@@ -42,6 +42,22 @@ build checks that the functions a wrapper hooks still exist, so a game update th
 fails the build instead of breaking the game. `common\Build-LuaWrapperPak.ps1` does the work for
 every mod.
 
+## Reading the game's scripts
+
+To see how the game does something before modding it, decompile its scripts into readable Lua:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Decompile-Scripts.ps1              # all ~7,300 scripts
+powershell -ExecutionPolicy Bypass -File Decompile-Scripts.ps1 -Filter "*Chair*"   # just some
+```
+
+The scripts land in `decompiled\` (not part of the repository), each taken from where the game
+loads it: the newest script patch that has it, else the installed base pak. The script needs repak
+and the pak key (steps 1 and 2 above). It downloads the decompiler,
+[unluac](https://sourceforge.net/projects/unluac/), and, unless Java is installed, a Java runtime
+([Eclipse Temurin](https://adoptium.net/)) into `common\tools` on first use, and checks both
+against pinned checksums.
+
 ## Use at your own risk
 
 Silver Palace is an online game. These mods only change what your own client shows (HUD, graphics

@@ -13,27 +13,12 @@ param(
     [Parameter(Mandatory)] [object[]]$Targets,
     # The game's SilverPalace folder (the one holding Content\Paks). Set SILVERPALACE_DIR if yours is elsewhere.
     [string]$GameDir = $(if ($env:SILVERPALACE_DIR) { $env:SILVERPALACE_DIR } else { "D:\Games\SilverPalaceLauncherGlobal\Silver Palace\SilverPalace" }),
-    # The game's main pak key (0x + 64 hex digits; may change with updates). Not kept in this
-    # repository: put it in aes-key.txt next to this script, or set SILVERPALACE_AES_KEY.
-    [string]$AesKey = $env:SILVERPALACE_AES_KEY,
     [switch]$Install
 )
 $ErrorActionPreference = "Stop"
-$KeyFile = Join-Path $PSScriptRoot "aes-key.txt"
-if (-not $AesKey -and (Test-Path $KeyFile)) { $AesKey = (Get-Content $KeyFile -Raw).Trim() }
-if (-not $AesKey) { throw "No pak key: put the game's main pak key (0x...) in $KeyFile. The community lists it at https://github.com/formagGinoo/silverpalace-keys" }
+. "$PSScriptRoot\Tools.ps1"
+$Repak, $AesKey = (Get-Repak), (Get-AesKey)
 $ScriptDir = "SilverPalace/Content/ScriptBytecode/PC"
-
-function Find-Tool($exe) {
-    $cmd = Get-Command $exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    foreach ($p in @("$env:USERPROFILE\.cargo\bin\$exe", "$PSScriptRoot\tools\luarun\target\release\$exe")) {
-        if (Test-Path $p) { return $p }
-    }
-    return $null
-}
-$Repak = Find-Tool "repak.exe"
-if (-not $Repak) { throw "repak.exe not found: cargo install --git https://github.com/trumank/repak repak_cli" }
 
 $Work = Join-Path $ModDir "build"
 if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }
@@ -41,23 +26,13 @@ $Extract = Join-Path $Work "extract"
 $StageScripts = Join-Path $Work "stage\$ScriptDir"
 New-Item -ItemType Directory -Force $StageScripts | Out-Null
 
-# Script patches the game downloaded, newest first. The game loads a script from the newest
-# patch that contains it, else from the installed base pak.
-$Patches = @()
-$Downloads = Join-Path $GameDir "Saved\PersistentDownloadDir\Paks"
-if (Test-Path $Downloads) {
-    $Patches = @(Get-ChildItem $Downloads -Recurse -Filter "*ScriptRelease*_P.pak" |
-        Where-Object { $_.Name -match '_(\d+)_P\.pak$' } |
-        Sort-Object { [int]($_.Name -replace '.*_(\d+)_P\.pak$', '$1') } -Descending |
-        ForEach-Object { @{ Path = $_.FullName; Files = @(& $Repak --aes-key $AesKey list $_.FullName 2>$null) } })
-}
-$BasePak = Join-Path $GameDir "Content\Paks\pakchunk0_ScriptRelease-WindowsClient.pak"
+# The script paks, newest first, with what each holds (the game loads a script from the newest that has it).
+$Paks = @(Get-ScriptPaks $GameDir | ForEach-Object { @{ Path = $_; Files = @(& $Repak --aes-key $AesKey list $_ 2>$null) } })
 
 foreach ($t in $Targets) {
     # 1. The game's own script, untouched, from wherever the game really loads it.
     $Entry = "$ScriptDir/$($t.Target).luac"
-    $SourcePak = $BasePak
-    foreach ($Patch in $Patches) { if ($Patch.Files -contains $Entry) { $SourcePak = $Patch.Path; break } }
+    $SourcePak = ($Paks | Where-Object { $_.Files -contains $Entry } | Select-Object -First 1).Path
     Write-Host "Original $($t.Target).luac from $(Split-Path $SourcePak -Leaf)"
     & $Repak --aes-key $AesKey unpack -q -f -o $Extract -i $Entry $SourcePak
     if ($LASTEXITCODE) { throw "Could not read $($t.Target).luac from $SourcePak (wrong AES key after an update?)" }

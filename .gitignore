@@ -2,3 +2,6 @@ build/
 dist/
 target/
 aes-key.txt
+decompiled/
+common/tools/jre/
+common/tools/*.jar
