@@ -74,6 +74,20 @@ the community key list (downloaded to `common\keys.json` if missing), and needs 
 (`cargo install --git https://github.com/trumank/retoc retoc_cli`). Work files go to `decompiled\`
 and are removed afterwards; the output is sorted, so a rerun only changes what the game changed.
 
+## Releasing
+
+After building a mod, make its GameBanana zips:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Package-Mod.ps1 -Mod MoreLikeAAA -Version 1.1
+```
+
+This writes two zips to the mod's `dist\` folder: `<Mod>_v<version>.zip` (a `mod.json` for mod
+managers that install from an archive, such as Aurora, plus the pak and the license), and
+`<Mod>_v<version>_FirstMod_WithSpLocalContent.zip` (the `Mods\SpLocalContent` folder with the
+plugin file the game needs to load mods, the pak and the license, to extract into the game's
+`SilverPalace` folder).
+
 ## License
 
 [PolyForm Shield License 1.0.0](LICENSE.md) (<https://polyformproject.org/licenses/shield/1.0.0>), for this
