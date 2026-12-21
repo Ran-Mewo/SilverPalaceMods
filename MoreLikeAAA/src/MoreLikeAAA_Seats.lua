@@ -19,6 +19,7 @@ local ADD = 2000        -- cm: seats this close get a claim (the game shows the 
 local DROP = 6000       -- cm: claims this far away are removed again
 local CELL = 2000       -- cm: grid cell of the seat lookup
 local OFFICIAL = 150    -- cm: a placed seat this close to one of the game's own is left to it
+local REACH = 60        -- cm around a seat from which it can be sat on (any side: chairs stand at tables)
 local FIRST_ID = 2000000000 -- claim IDs from here on are this mod's (the game's are 9-digit)
 local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
 
@@ -143,14 +144,15 @@ local function Claim(i)
   local V, Rot = _SP.BaseType.FVector, _SP.BaseType.FRotator
   local mesh = meshes[seats[i]]
   local scale = seats[i + 5]
-  local slots, box = mesh[2], mesh[3]
+  local slots, foot = mesh[2], mesh[3]
   local data = {
     ID = FIRST_ID + i, MapID = template.MapID, SourceType = template.SourceType,
     ClaimType = template.ClaimType, InteractingEntityID = template.InteractingEntityID,
     Position = V:new(seats[i + 1], seats[i + 2], seats[i + 3]), Rotation = Rot:new(0, seats[i + 4], 0),
     SlotCount = #slots,
-    TriggerBoxPosition = V:new(box[1] * scale, box[2] * scale, 110), TriggerBoxRotation = Rot:new(0, 0, 0),
-    TriggerBoxExtent = V:new(box[3] * scale, 60, 150),
+    -- The prompt shows anywhere around the seat, not only in front (the game's benches stand free).
+    TriggerBoxPosition = V:new(foot[1] * scale, foot[2] * scale, 110), TriggerBoxRotation = Rot:new(0, 0, 0),
+    TriggerBoxExtent = V:new(foot[3] * scale + REACH, foot[4] * scale + REACH, 150),
   }
   for n = 1, 3 do
     local s = slots[n]

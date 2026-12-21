@@ -1,4 +1,6 @@
 param([switch]$Install)
+# The seats come from the installed game's map files: made again first if those changed.
+& "$PSScriptRoot\..\Extract-Seats.ps1" -IfChanged
 & "$PSScriptRoot\..\common\Build-LuaWrapperPak.ps1" -ModDir $PSScriptRoot -Install:$Install `
     -PakName "MoreLikeAAA_99_P.pak" `
     -Targets @(

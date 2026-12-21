@@ -60,9 +60,10 @@ against pinned checksums.
 
 ## The seat list
 
-MoreLikeAAA makes every placed seat sittable from a list taken from the game's map files
-(`MoreLikeAAA\src\MoreLikeAAA_SeatData.lua`). After a game update that changes the map, refresh it
-and rebuild:
+MoreLikeAAA makes every placed seat sittable from a list taken from the installed game's map files
+(`MoreLikeAAA\src\MoreLikeAAA_SeatData.lua`). Its build makes the list again whenever those files
+changed (the list carries their fingerprint), so after a map update `Update-Mods.ps1` picks up
+moved, new and removed seats by itself. By hand:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File Extract-Seats.ps1

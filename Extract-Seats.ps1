@@ -1,7 +1,9 @@
 # Finds every bench, chair, stool and sofa placed in the game's open world and writes them to
-# MoreLikeAAA\src\MoreLikeAAA_SeatData.lua (the seats MoreLikeAAA makes sittable). Run it after a
-# game update that changes the map, then rebuild MoreLikeAAA.
-#   powershell -ExecutionPolicy Bypass -File Extract-Seats.ps1
+# MoreLikeAAA\src\MoreLikeAAA_SeatData.lua (the seats MoreLikeAAA makes sittable).
+#   powershell -ExecutionPolicy Bypass -File Extract-Seats.ps1 [-IfChanged]
+# MoreLikeAAA's build runs it with -IfChanged: the list carries a fingerprint of the map files it
+# came from (container names, sizes, dates), and is only made again when those changed, so a game
+# update that moves, adds or removes seats is picked up by the next build (Update-Mods.ps1).
 # The map cells are in the game's "Maps" IoStore containers, each encrypted with its own key: the
 # community key list (https://github.com/formagGinoo/silverpalace-keys) is downloaded to
 # common\keys.json if missing. Containers are unpacked oldest first, patches over them, so each
@@ -10,14 +12,29 @@
 # in common\tools\luarun (cargo build --release there).
 param(
     [string]$GameDir = $(if ($env:SILVERPALACE_DIR) { $env:SILVERPALACE_DIR } else { "D:\Games\SilverPalaceLauncherGlobal\Silver Palace\SilverPalace" }),
-    [string]$KeysUrl = "https://raw.githubusercontent.com/formagGinoo/silverpalace-keys/main/global/keys.json"
+    [string]$KeysUrl = "https://raw.githubusercontent.com/formagGinoo/silverpalace-keys/main/global/keys.json",
+    [switch]$IfChanged
 )
 $ErrorActionPreference = "Stop"
 . "$PSScriptRoot\common\Tools.ps1"
+$Output = Join-Path $PSScriptRoot "MoreLikeAAA\src\MoreLikeAAA_SeatData.lua"
+$Tocs = @(Get-ChildItem "$GameDir\Saved\PersistentDownloadDir\Paks" -Recurse -Filter "*Maps*.utoc") + @(Get-ChildItem "$GameDir\Content\Paks" -Filter "*Maps*.utoc") |
+    Sort-Object { if ($_.Name -match '_(\d+)_P\.utoc$') { [int]$Matches[1] } else { 0 } }, Name
+$Stamp = ($Tocs | ForEach-Object { "$($_.Name) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) -join "`n"
+$Sha = [Security.Cryptography.SHA256]::Create()
+$Fingerprint = ([BitConverter]::ToString($Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Stamp))) -replace "-").Substring(0, 16)
+if ($IfChanged -and (Test-Path $Output) -and (Select-String -Path $Output -Pattern "^-- Source: $Fingerprint$" -Quiet)) {
+    Write-Host "Seat list matches the game's map files"
+    return
+}
 $Retoc = Find-Tool "retoc.exe"
-if (-not $Retoc) { throw "retoc.exe not found: cargo install --git https://github.com/trumank/retoc retoc_cli" }
 $LuaRun = Find-Tool "luarun.exe"
-if (-not $LuaRun) { throw "luarun.exe not found: cargo build --release in common\tools\luarun" }
+if (-not $Retoc -or -not $LuaRun) {
+    $missing = if (-not $Retoc) { "retoc.exe (cargo install --git https://github.com/trumank/retoc retoc_cli)" } else { "luarun.exe (cargo build --release in common\tools\luarun)" }
+    if ($IfChanged) { Write-Warning "The map files changed but $missing is missing: keeping the old seat list"; return }
+    throw "Not found: $missing"
+}
+Write-Host "Reading the seats from the game's map files ($($Tocs.Count) containers)"
 
 # Every container key, by the key GUID in the container header (all zeros: the main key).
 $KeysFile = Join-Path $PSScriptRoot "common\keys.json"
@@ -37,8 +54,6 @@ $Cells = Join-Path $Work "cells"
 if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }
 New-Item -ItemType Directory -Force $Cells | Out-Null
 $SameDrive = (Split-Path -Qualifier $Work) -eq (Split-Path -Qualifier $GameDir)
-$Tocs = @(Get-ChildItem "$GameDir\Saved\PersistentDownloadDir\Paks" -Recurse -Filter "*Maps*.utoc") + @(Get-ChildItem "$GameDir\Content\Paks" -Filter "*Maps*.utoc") |
-    Sort-Object { if ($_.Name -match '_(\d+)_P\.utoc$') { [int]$Matches[1] } else { 0 } }, Name
 $skipped = 0
 foreach ($t in $Tocs) {
     $bytes = [IO.File]::ReadAllBytes($t.FullName)
@@ -58,6 +73,6 @@ foreach ($t in $Tocs) {
 $List = Join-Path $Work "cells.txt"
 Get-ChildItem $Cells -Recurse -Filter *.umap | ForEach-Object { $_.FullName } | Set-Content -Encoding ASCII $List
 Write-Host "$($Tocs.Count) map containers ($skipped without readable cells)"
-& $LuaRun (Join-Path $PSScriptRoot "common\tools\seats\extract.lua") $List (Join-Path $PSScriptRoot "MoreLikeAAA\src\MoreLikeAAA_SeatData.lua")
+& $LuaRun (Join-Path $PSScriptRoot "common\tools\seats\extract.lua") $List $Output $Fingerprint
 if ($LASTEXITCODE) { throw "Seat extraction failed" }
 Remove-Item -Recurse -Force $Work

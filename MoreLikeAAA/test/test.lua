@@ -761,7 +761,7 @@ do
   local function Arr(list) return {Num = function() return #list end, Get = function(_, i) return list[i] end} end
   -- The map data: a bench 10 m away, one 500 m away, one on top of the game's own claim.
   local DATA = {
-    meshes = {{"SM_Bench", {{-30, 39}, {30, 39}}, {0, 39, 80}}},
+    meshes = {{"SM_Bench", {{-30, 39}, {30, 39}}, {0, 4, 80, 40}}},
     maps = {SP_OW_Main = {1, 1000, 0, 5, 90, 1, 1, 50000, 0, 5, 0, 1, 1, 100, 0, 5, 0, 1}},
   }
   local here, system, calls = {X = 0, Y = 0, Z = 0}, nil, {}
@@ -811,7 +811,8 @@ do
     and c.Position.x == 1000 and c.Position.z == 5 and c.Rotation.yaw == 90, "claim data")
   assert(c.SlotPosition1.x == -30 and c.SlotPosition1.y == 39 and c.SlotPosition1.z == 2 and c.SlotRotation1.yaw == 90
     and c.SlotPosition2.x == 30 and c.SlotPosition3.x == 0 and c.SlotRotation3.yaw == 0, "slots")
-  assert(c.TriggerBoxExtent.x == 80 and c.TriggerBoxPosition.y == 39, "trigger box")
+  -- The prompt shows from any side: the trigger box is the seat's footprint and 60 cm around it.
+  assert(c.TriggerBoxPosition.x == 0 and c.TriggerBoxPosition.y == 4 and c.TriggerBoxExtent.x == 140 and c.TriggerBoxExtent.y == 100, "trigger box")
   local n = 0
   for id in pairs(system.ClaimRecords) do n = n + 1 end
   assert(n == 1, "claims for the far bench or the one where the game has its own: " .. n)
