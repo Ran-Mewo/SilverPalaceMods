@@ -32,7 +32,6 @@ local function Names(d, o)
     local b0, b1 = d:byte(headers + 2 * i, headers + 2 * i + 1)
     local len = ((b0 & 0x7f) << 8) | b1
     if b0 & 0x80 ~= 0 then
-      s = s + (s - 1) % 2 -- wide strings are 2-aligned
       local t = {}
       for k = 0, len - 1 do t[#t + 1] = utf8.char((string.unpack("<I2", d, s + 2 * k))) end
       names[i] = table.concat(t)
