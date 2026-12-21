@@ -20,7 +20,9 @@ $ErrorActionPreference = "Stop"
 $Output = Join-Path $PSScriptRoot "MoreLikeAAA\src\MoreLikeAAA_SeatData.lua"
 $Tocs = @(Get-ChildItem "$GameDir\Saved\PersistentDownloadDir\Paks" -Recurse -Filter "*Maps*.utoc") + @(Get-ChildItem "$GameDir\Content\Paks" -Filter "*Maps*.utoc") |
     Sort-Object { if ($_.Name -match '_(\d+)_P\.utoc$') { [int]$Matches[1] } else { 0 } }, Name
-$Stamp = ($Tocs | ForEach-Object { "$($_.Name) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) -join "`n"
+# The fingerprint: the map containers, and the extractor (a change to it makes the list again too).
+$Extractor = Join-Path $PSScriptRoot "common\tools\seats\extract.lua"
+$Stamp = (@($Tocs | ForEach-Object { "$($_.Name) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) + (Get-FileHash $Extractor).Hash) -join "`n"
 $Sha = [Security.Cryptography.SHA256]::Create()
 $Fingerprint = ([BitConverter]::ToString($Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Stamp))) -replace "-").Substring(0, 16)
 if ($IfChanged -and (Test-Path $Output) -and (Select-String -Path $Output -Pattern "^-- Source: $Fingerprint$" -Quiet)) {
@@ -73,6 +75,6 @@ foreach ($t in $Tocs) {
 $List = Join-Path $Work "cells.txt"
 Get-ChildItem $Cells -Recurse -Filter *.umap | ForEach-Object { $_.FullName } | Set-Content -Encoding ASCII $List
 Write-Host "$($Tocs.Count) map containers ($skipped without readable cells)"
-& $LuaRun (Join-Path $PSScriptRoot "common\tools\seats\extract.lua") $List $Output $Fingerprint
+& $LuaRun $Extractor $List $Output $Fingerprint
 if ($LASTEXITCODE) { throw "Seat extraction failed" }
 Remove-Item -Recurse -Force $Work

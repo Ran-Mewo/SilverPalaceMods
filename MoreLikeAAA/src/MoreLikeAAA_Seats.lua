@@ -156,7 +156,7 @@ local function Claim(i)
   }
   for n = 1, 3 do
     local s = slots[n]
-    data["SlotPosition" .. n] = s and V:new(s[1] * scale, s[2] * scale, 2) or V:new(0, 0, 0)
+    data["SlotPosition" .. n] = s and V:new(s[1] * scale, s[2] * scale, s[3] * scale) or V:new(0, 0, 0)
     data["SlotRotation" .. n] = Rot:new(0, s and 90 or 0, 0) -- seated facing the seat's front
   end
   return data

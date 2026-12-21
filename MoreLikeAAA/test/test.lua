@@ -761,7 +761,7 @@ do
   local function Arr(list) return {Num = function() return #list end, Get = function(_, i) return list[i] end} end
   -- The map data: a bench 10 m away, one 500 m away, one on top of the game's own claim.
   local DATA = {
-    meshes = {{"SM_Bench", {{-30, 39}, {30, 39}}, {0, 4, 80, 40}}},
+    meshes = {{"SM_Bench", {{-30, 39, 2}, {30, 39, 2}}, {0, 4, 80, 40}}},
     maps = {SP_OW_Main = {1, 1000, 0, 5, 90, 1, 1, 50000, 0, 5, 0, 1, 1, 100, 0, 5, 0, 1}},
   }
   local here, system, calls = {X = 0, Y = 0, Z = 0}, nil, {}
