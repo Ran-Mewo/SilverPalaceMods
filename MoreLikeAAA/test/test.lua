@@ -223,6 +223,16 @@ do
   Expect(Run("HideHints\r\n"), "Grab Inspect SummonMount Jump Dash Walk FunctionWheel", "nothing hidden")
   Expect(Run("HideHints 0"), "Grab Inspect SummonMount Jump Dash Walk FunctionWheel", "HideHints 0: nothing hidden")
   Expect(Run("HideHints Grab Inspect Jump # comment\nPromptGap"), "SummonMount Dash Walk FunctionWheel", "own list")
+  -- A settings file from an older version gets the settings added since, with their comments,
+  -- at its end; what was in it stays as it was. A file with every setting is left alone.
+  local old = "# my settings\nPromptScale 1\nHideHints 0\nRagdolls 0\n"
+  Run(old)
+  assert(Saved:sub(1, #old - 1) == old:sub(1, -2), "the old settings were changed:\n" .. Saved)
+  assert(Saved:match("\n# Benches, chairs, stools and sofas[^\n]*\n[^\n]*\nSeats 1\n") and Saved:match("\nPromptGap 12\n")
+    and select(2, Saved:gsub("\nPromptScale", "")) == 1 and select(2, Saved:gsub("\nRagdolls ", "")) == 1, "missing settings not added:\n" .. Saved)
+  local complete = Saved
+  Run(complete)
+  assert(Saved == complete, "a complete settings file was rewritten")
   -- The per-frame check sees the same filtered lists, so it doesn't rebuild the hints every frame.
   local _, S = Run(nil)
   local rebuilt = false

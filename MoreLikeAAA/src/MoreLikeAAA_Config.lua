@@ -57,6 +57,24 @@ local function Parse(text)
   return values
 end
 
+-- Each setting's lines in DEFAULTS: the comment right above it and the setting itself.
+local function Blocks(text)
+  local blocks, pending = {}, {}
+  for line in (text .. "\n"):gmatch("(.-)\r?\n") do
+    local name = line:gsub("#.*", ""):match("^%s*(%S+)")
+    if name then
+      pending[#pending + 1] = line
+      blocks[#blocks + 1] = {name = name, text = table.concat(pending, "\n")}
+      pending = {}
+    elseif line:match("^%s*$") then
+      pending = {}
+    else
+      pending[#pending + 1] = line
+    end
+  end
+  return blocks
+end
+
 local defaults = Parse(M.DEFAULTS)
 local values       -- the file's settings, read (or the file created) on first use
 local numbers = {} -- name -> number, once asked for
@@ -68,6 +86,18 @@ function M.List(name)
       local Files, Saved = _SP.LoadManager, _SP.PathUtil.DirectoryType.Saved
       local text = Files:LoadFileToString(M.FILE, "MoreLikeAAA", Saved)
       if type(text) == "string" and text ~= "" then
+        -- A file from an older version: settings added since then go at its end, with their
+        -- comments, so they can be found; everything already in it stays as it is.
+        local have, added = Parse(text), {}
+        for _, block in ipairs(Blocks(M.DEFAULTS)) do
+          if not have[block.name] then
+            added[#added + 1] = block.text
+          end
+        end
+        if #added > 0 then
+          text = text:gsub("%s*$", "") .. "\n\n" .. table.concat(added, "\n\n") .. "\n"
+          Files:SaveStringToFile(M.FILE, text, Saved)
+        end
         return text
       end
       Files:SaveStringToFile(M.FILE, M.DEFAULTS, Saved)
