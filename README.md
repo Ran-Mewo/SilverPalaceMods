@@ -4,7 +4,7 @@ Pak mods for Silver Palace (global PC client), installed by hand: no mod loader 
 
 | Mod | What it does |
 |---|---|
-| [MoreLikeAAA](MoreLikeAAA/README.md) | A HUD that stays out of the way, more like RDR2: no floating objective markers, the interaction prompt in the bottom-right corner above the control hints, generic control hints hidden. Ride your horse into town NPCs and they are thrown and fall (ragdoll). |
+| [MoreLikeAAA](MoreLikeAAA/README.md) | A HUD that stays out of the way, more like RDR2: no floating objective markers, the interaction prompt in the bottom-right corner above the control hints, generic control hints hidden. Ride your horse into town NPCs and they are thrown and fall (ragdoll). Every bench, chair, stool and sofa can be sat on. |
 | [ClarityFix](ClarityFix/README.md) | Sharper image without editing Engine.ini: no depth-of-field blur on distant scenery, no chromatic aberration, no film grain. |
 
 Each mod has a settings file in `<game>\SilverPalace\Saved`, created on first start.
@@ -57,6 +57,21 @@ and the pak key (steps 1 and 2 above). It downloads the decompiler,
 [unluac](https://sourceforge.net/projects/unluac/), and, unless Java is installed, a Java runtime
 ([Eclipse Temurin](https://adoptium.net/)) into `common\tools` on first use, and checks both
 against pinned checksums.
+
+## The seat list
+
+MoreLikeAAA makes every placed seat sittable from a list taken from the game's map files
+(`MoreLikeAAA\src\MoreLikeAAA_SeatData.lua`). After a game update that changes the map, refresh it
+and rebuild:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Extract-Seats.ps1
+```
+
+It reads the open world's map cells from the game's "Maps" containers, each with its own key from
+the community key list (downloaded to `common\keys.json` if missing), and needs retoc
+(`cargo install --git https://github.com/trumank/retoc retoc_cli`). Work files go to `decompiled\`
+and are removed afterwards; the output is sorted, so a rerun only changes what the game changed.
 
 ## Use at your own risk
 

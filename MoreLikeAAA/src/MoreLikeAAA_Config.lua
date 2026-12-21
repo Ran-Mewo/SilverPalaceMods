@@ -36,6 +36,10 @@ RagdollMinSpeed 400
 RagdollForce 0.7
 # They get up once you are this many meters away (or after 2 minutes). No limit on how many lie there.
 RagdollRecoverDistance 25
+
+# Benches, chairs, stools and sofas: 1 = all of them can be sat on, like the game's own benches;
+# 0 = only the game's own.
+Seats 1
 ]]
 
 local function Parse(text)

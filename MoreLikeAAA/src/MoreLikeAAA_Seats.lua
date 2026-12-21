@@ -1,0 +1,235 @@
+-- MoreLikeAAA seats: every bench, chair, stool and sofa in the open world can be sat on, the
+-- same way as the game's own sittable benches (its prompt, its animations, stand up by moving).
+-- Settings: Seats. Debug log (off unless LOGGING is set in MoreLikeAAA_Config): Seats.txt.
+--
+-- The game's sittable seats are "claims" (s_Common_Claim): rows of its C_Claim table, each a
+-- position and rotation, up to 3 places to sit (slots, on the ground in front of the seat, where
+-- the character stands while seated) and an interaction entity whose prop it spawns. Town props
+-- are not objects scripts can find at runtime (the game draws them through FastGeo), so every
+-- placed seat comes from the map files, extracted by Extract-Seats.ps1 into MoreLikeAAA_SeatData.
+-- Near the player this adds a claim for each, with the game's chair entity, hides the bench prop
+-- that entity brings (the real seat is already there) and leaves out what the game's chairs do
+-- besides sitting: healing the party and reporting the sit.
+local Config = require("MoreLikeAAA_Config")
+local S = {}
+
+local LOG = "Seats.txt"
+local LOOK = 1          -- s between looks at which seats are near
+local ADD = 2000        -- cm: seats this close get a claim (the game shows the prompt within 10 m)
+local DROP = 6000       -- cm: claims this far away are removed again
+local CELL = 2000       -- cm: grid cell of the seat lookup
+local OFFICIAL = 150    -- cm: a placed seat this close to one of the game's own is left to it
+local FIRST_ID = 2000000000 -- claim IDs from here on are this mod's (the game's are 9-digit)
+local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
+
+local system, template, grid, seats, meshes -- the claim system and data of the current map
+local active, fresh = {}, {}                -- claim ID -> seat index while this mod's claim exists; those whose prop may still show
+local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
+local nextLook, hooked, pause = 0, false, 0
+
+local function Log(format, ...)
+  if Config.LOGGING then
+    Config.Log(LOG, string.format(format, ...))
+  end
+end
+
+local function Ours(id)
+  return type(id) == "number" and id >= FIRST_ID
+end
+
+-- The game's chairs heal the party once seated and report each sit; this mod's seats don't.
+local function Hook()
+  local B = require(CHAIR)
+  local change, report = B.OnInteractingObjectStateChange, B.TrackDataReport_Interaction
+  B.OnInteractingObjectStateChange = function(self, LastState, CurrentState)
+    local owner = self.Owner
+    if owner and Ours(owner.ID) then
+      local State = owner.ParentSystem.ParentSubModule.SubModuleConfig.ClaimState
+      if LastState == State.SittingDown and CurrentState == State.Seated then
+        return -- (all the game does here is heal)
+      end
+    end
+    return change(self, LastState, CurrentState)
+  end
+  B.TrackDataReport_Interaction = function(self, ...)
+    if not (self.Owner and Ours(self.Owner.ID)) then
+      return report(self, ...)
+    end
+  end
+end
+
+-- The claim system of the world now loaded, the seats of its map, and a chair row to copy.
+local function Setup()
+  local module = _SP.ModuleManager.CurrentModule
+  local claims = module and module:GetSubModule("ClaimModule")
+  local sys = claims and claims.SubSystems and claims.SubSystems.ClaimSystem
+  if sys == system then
+    return system ~= nil
+  end
+  system, grid, active, fresh = sys, nil, {}, {}
+  if not sys then
+    return false
+  end
+  if not hooked then
+    hooked = true
+    Hook()
+  end
+  -- This mod's claims are always "visible" (the game checks its own against level data).
+  local visible = sys.IsClaimVisible
+  sys.IsClaimVisible = function(self, id, ...)
+    return Ours(id) or visible(self, id, ...)
+  end
+  local Chair = _SP.DataManager.DataEnumTypeConfig.EClaimType.Chair
+  local official = {} -- the game's own claims by grid cell
+  for _, c in pairs(sys.RawClaimTable) do
+    if (c.ClaimType or Chair) == Chair and not template then
+      template = c
+    end
+    local p = c.Position
+    if p then
+      local key = math.floor(p.x / CELL) * 100000 + math.floor(p.y / CELL)
+      official[key] = official[key] or {}
+      table.insert(official[key], p)
+    end
+  end
+  local data = require("MoreLikeAAA_SeatData")
+  local map = UE.UGameplayStatics.GetCurrentLevelName(_SP.GetWorld(), true)
+  seats, meshes, grid = data.maps[map], data.meshes, {}
+  Log("map %s: %d seats, game chair entity %s", tostring(map), seats and #seats // 6 or 0, template and tostring(template.InteractingEntityID) or "none")
+  if not (seats and template) then
+    return false
+  end
+  -- Seats by grid cell, leaving out those where the game has its own.
+  for i = 1, #seats, 6 do
+    local x, y = seats[i + 1], seats[i + 2]
+    local cx, cy = math.floor(x / CELL), math.floor(y / CELL)
+    local taken = false
+    for gx = cx - 1, cx + 1 do
+      for gy = cy - 1, cy + 1 do
+        for _, p in ipairs(official[gx * 100000 + gy] or {}) do
+          taken = taken or (p.x - x) ^ 2 + (p.y - y) ^ 2 < OFFICIAL * OFFICIAL
+        end
+      end
+    end
+    if not taken then
+      local key = cx * 100000 + cy
+      grid[key] = grid[key] or {}
+      table.insert(grid[key], i)
+    end
+  end
+  return true
+end
+
+-- A claim row for seat i of the map's list, like the game's own rows.
+local function Claim(i)
+  local V, Rot = _SP.BaseType.FVector, _SP.BaseType.FRotator
+  local mesh = meshes[seats[i]]
+  local scale = seats[i + 5]
+  local slots, box = mesh[2], mesh[3]
+  local data = {
+    ID = FIRST_ID + i, MapID = template.MapID, SourceType = template.SourceType,
+    ClaimType = template.ClaimType, InteractingEntityID = template.InteractingEntityID,
+    Position = V:new(seats[i + 1], seats[i + 2], seats[i + 3]), Rotation = Rot:new(0, seats[i + 4], 0),
+    SlotCount = #slots,
+    TriggerBoxPosition = V:new(box[1] * scale, box[2] * scale, 110), TriggerBoxRotation = Rot:new(0, 0, 0),
+    TriggerBoxExtent = V:new(box[3] * scale, 60, 150),
+  }
+  for n = 1, 3 do
+    local s = slots[n]
+    data["SlotPosition" .. n] = s and V:new(s[1] * scale, s[2] * scale, 2) or V:new(0, 0, 0)
+    data["SlotRotation" .. n] = Rot:new(0, s and 90 or 0, 0) -- seated facing the seat's front
+  end
+  return data
+end
+
+-- The prop the chair entity spawns (the game's own bench) would stand in the real seat: hide it.
+-- True once it is hidden (or there is none to hide).
+local function Hide(id)
+  local record = system.ClaimRecords[id]
+  local handle = record and record.Instance and record.Instance.InteractingObjectHandle
+  if not handle then
+    return not record
+  end
+  if hidden[handle] then
+    return true
+  end
+  local actor = handle:GetInteractingObjectActor()
+  if actor and actor:IsValid() then
+    local meshes = actor:K2_GetComponentsByClass(UE.UStaticMeshComponent.StaticClass())
+    for k = 1, meshes:Num() do
+      local m = meshes:Get(k)
+      m:SetHiddenInGame(true, false)
+      m:SetCollisionEnabled(UE.ECollisionEnabled.NoCollision)
+    end
+    hidden[handle] = true
+    return true
+  end
+end
+
+local function Look(here)
+  local added, dropped = 0, 0
+  local cx, cy = math.floor(here.X / CELL), math.floor(here.Y / CELL)
+  for gx = cx - 1, cx + 1 do
+    for gy = cy - 1, cy + 1 do
+      for _, i in ipairs(grid[gx * 100000 + gy] or {}) do
+        local id = FIRST_ID + i
+        if not active[id] and (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 < ADD * ADD then
+          active[id], fresh[id] = i, true
+          system.ClaimRecords[id] = {ID = id, ClaimData = Claim(i), InstanceState = UE.ESPLEInstancesState.Active, bDistanceCulled = false, Instance = nil}
+          system.PendingList[id] = true
+          added = added + 1
+        end
+      end
+    end
+  end
+  for id, i in pairs(active) do
+    fresh[id] = true -- the game may have culled and remade its prop meanwhile: look again
+    if (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 > DROP * DROP then
+      active[id], fresh[id] = nil, nil
+      local record = system.ClaimRecords[id]
+      if record then
+        record.InstanceState = UE.ESPLEInstancesState.Unload -- the claim system removes it
+        system.PendingList[id] = true
+      end
+      dropped = dropped + 1
+    end
+  end
+  if added + dropped > 0 then
+    Log("at (%.0f %.0f): %d seats added, %d removed", here.X, here.Y, added, dropped)
+  end
+end
+
+function S.Tick(dt)
+  if (pause > 0 and pause - (dt or 0) > 0) or not Config.Flag("Seats") then
+    pause = pause - (dt or 0)
+    return
+  end
+  pause = 0
+  local ok, err = pcall(function()
+    nextLook = nextLook - (dt or 0)
+    if nextLook <= 0 then
+      nextLook = LOOK
+      if not Setup() or not grid then
+        return
+      end
+      local pawn = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0)
+      local here = pawn and pawn:K2_GetActorLocation()
+      if here then
+        Look(here)
+      end
+    end
+    if system and next(fresh) then
+      for id in pairs(fresh) do
+        if Hide(id) then
+          fresh[id] = nil
+        end
+      end
+    end
+  end)
+  if not ok then
+    pause = 2 -- something unexpected (a map loading...): wait a moment, then carry on
+    Log("paused for 2 s: %s", tostring(err))
+  end
+end
+
+return S

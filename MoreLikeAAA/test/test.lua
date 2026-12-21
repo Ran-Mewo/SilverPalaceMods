@@ -751,7 +751,110 @@ do
 end
 
 ---------------------------------------------------------------------------------------------
--- 6. Debug logs: off, nothing is kept or written; on, one small file per topic in %TEMP%.
+-- 6. Seats: every bench, chair, stool and sofa from the map data becomes one of the game's
+--    claims (its sittable seats) while the player is near.
+---------------------------------------------------------------------------------------------
+do
+  local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
+  local function Vec(x, y, z) return {x = x, y = y, z = z} end
+  local function Rot(p, y, r) return {pitch = p, yaw = y, roll = r} end
+  local function Arr(list) return {Num = function() return #list end, Get = function(_, i) return list[i] end} end
+  -- The map data: a bench 10 m away, one 500 m away, one on top of the game's own claim.
+  local DATA = {
+    meshes = {{"SM_Bench", {{-30, 39}, {30, 39}}, {0, 39, 80}}},
+    maps = {SP_OW_Main = {1, 1000, 0, 5, 90, 1, 1, 50000, 0, 5, 0, 1, 1, 100, 0, 5, 0, 1}},
+  }
+  local here, system, calls = {X = 0, Y = 0, Z = 0}, nil, {}
+  local function Start(config)
+    calls = {}
+    system = {
+      ClaimRecords = {}, PendingList = {},
+      RawClaimTable = {[900000634] = {ClaimType = 1, InteractingEntityID = 1408001, MapID = 3, SourceType = 1, Position = Vec(0, 0, 0)}},
+      IsClaimVisible = function() return false end,
+    }
+    Fresh{
+      UE = {
+        UGameplayStatics = {
+          GetCurrentLevelName = function() return "SP_OW_Main" end,
+          GetPlayerPawn = function() return {K2_GetActorLocation = function() return here end} end,
+        },
+        ESPLEInstancesState = {Active = 2, Unload = 4},
+        UStaticMeshComponent = {StaticClass = function() return "UStaticMeshComponent" end},
+        ECollisionEnabled = {NoCollision = 0},
+      },
+      _SP = {
+        GetWorld = function() return {} end,
+        LoadManager = Files(config), PathUtil = PathUtil,
+        ModuleManager = {CurrentModule = {GetSubModule = function(_, name)
+          return name == "ClaimModule" and {SubSystems = {ClaimSystem = system}} or nil
+        end}},
+        DataManager = {DataEnumTypeConfig = {EClaimType = {Chair = 1}}},
+        BaseType = {FVector = {new = function(_, x, y, z) return Vec(x, y, z) end}, FRotator = {new = function(_, p, y, r) return Rot(p, y, r) end}},
+      },
+    }
+    package.loaded["MoreLikeAAA_SeatData"] = DATA
+    package.loaded[CHAIR] = {
+      OnInteractingObjectStateChange = function(self, last, now) calls[#calls + 1] = "state " .. self.Owner.ID .. " " .. last .. ">" .. now end,
+      TrackDataReport_Interaction = function(self) calls[#calls + 1] = "report " .. self.Owner.ID end,
+    }
+    return require("MoreLikeAAA_Seats")
+  end
+
+  here.X = 0
+  local Seats = Start(nil)
+  Seats.Tick(1)
+  local ID = 2000000001
+  local record = system.ClaimRecords[ID]
+  assert(record and system.PendingList[ID] and record.InstanceState == 2, "the bench 10 m away has no claim")
+  local c = record.ClaimData
+  assert(c.ID == ID and c.InteractingEntityID == 1408001 and c.ClaimType == 1 and c.MapID == 3 and c.SlotCount == 2
+    and c.Position.x == 1000 and c.Position.z == 5 and c.Rotation.yaw == 90, "claim data")
+  assert(c.SlotPosition1.x == -30 and c.SlotPosition1.y == 39 and c.SlotPosition1.z == 2 and c.SlotRotation1.yaw == 90
+    and c.SlotPosition2.x == 30 and c.SlotPosition3.x == 0 and c.SlotRotation3.yaw == 0, "slots")
+  assert(c.TriggerBoxExtent.x == 80 and c.TriggerBoxPosition.y == 39, "trigger box")
+  local n = 0
+  for id in pairs(system.ClaimRecords) do n = n + 1 end
+  assert(n == 1, "claims for the far bench or the one where the game has its own: " .. n)
+  -- The game checks its own claims against level data; this mod's are always shown.
+  assert(system:IsClaimVisible(ID) and not system:IsClaimVisible(900000634), "visibility")
+  -- The prop the chair entity brings (the game's own bench) is hidden once it is made.
+  local meshes = {}
+  for k = 1, 2 do
+    meshes[k] = {
+      SetHiddenInGame = function(self, on) self.hidden = on end,
+      SetCollisionEnabled = function(self, v) self.collision = v end,
+    }
+  end
+  local actor = {IsValid = function() return true end, K2_GetComponentsByClass = function() return Arr(meshes) end}
+  record.Instance = {InteractingObjectHandle = {GetInteractingObjectActor = function() return actor end}}
+  Seats.Tick(0.016)
+  assert(meshes[1].hidden and meshes[2].hidden and meshes[2].collision == 0, "the bench prop still shows")
+  -- Sitting on it: no healing (the game's chairs heal once seated), no report; the game's own chairs unchanged.
+  local B = package.loaded[CHAIR]
+  local State = {SittingDown = 1, Seated = 2}
+  local function Owner(id) return {ID = id, ParentSystem = {ParentSubModule = {SubModuleConfig = {ClaimState = State}}}} end
+  B.OnInteractingObjectStateChange({Owner = Owner(ID)}, 0, 1)
+  B.OnInteractingObjectStateChange({Owner = Owner(ID)}, 1, 2)
+  B.OnInteractingObjectStateChange({Owner = Owner(900000634)}, 1, 2)
+  B.TrackDataReport_Interaction({Owner = Owner(ID)})
+  B.TrackDataReport_Interaction({Owner = Owner(900000634)})
+  local told = table.concat(calls, ", ")
+  assert(told == "state " .. ID .. " 0>1, state 900000634 1>2, report 900000634", "chair behaviour: " .. told)
+  -- 100 m away: the claim is handed back to the claim system to remove.
+  here.X = 11000
+  Seats.Tick(1)
+  assert(record.InstanceState == 4 and system.PendingList[ID], "claim not removed when far away")
+  -- Seats 0: nothing is added.
+  here.X = 0
+  Seats = Start("Seats 0")
+  Seats.Tick(1)
+  assert(next(system.ClaimRecords) == nil, "claims added although turned off")
+  package.loaded["MoreLikeAAA_SeatData"] = nil
+  print("OK seats: map seats become the game's claims near the player, prop hidden, no healing or report, removed far away")
+end
+
+---------------------------------------------------------------------------------------------
+-- 7. Debug logs: off, nothing is kept or written; on, one small file per topic in %TEMP%.
 ---------------------------------------------------------------------------------------------
 do
   Fresh{UE = {}, _SP = {}}

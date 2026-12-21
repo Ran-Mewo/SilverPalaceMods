@@ -5,3 +5,4 @@ aes-key.txt
 decompiled/
 common/tools/jre/
 common/tools/*.jar
+common/keys.json

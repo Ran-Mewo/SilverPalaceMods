@@ -19,6 +19,10 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
   Who falls: townspeople standing around and people walking fixed routes (maids, enforcers). Not
   the walking crowd (those are not real characters: nothing to ragdoll), named characters you can
   talk to, companions or enemies.
+- **Sit anywhere**: every bench, chair, stool and sofa in the open world (about 9,500) can be sat
+  on, like the game's few sittable benches: walk up to one, "F | Sit", move to stand up. Long
+  benches and sofas have two or three places. Sitting on these does not heal your party (the
+  game's own benches still do).
 
 ## Settings
 
@@ -37,6 +41,7 @@ delete the file to get the defaults back.
 | `RagdollMinSpeed` | `400` | slowest horse speed that knocks people down (cm/s; gallop 1000+) |
 | `RagdollForce` | `0.7` | how hard they are thrown (1 = at the horse's speed) |
 | `RagdollRecoverDistance` | `25` | they get up once you are this many meters away (or after 2 min); no limit on how many lie there |
+| `Seats` | `1` | every bench, chair, stool and sofa can be sat on; `0` = only the game's own |
 
 ## Debug logs
 
@@ -63,10 +68,19 @@ Plain-Lua wrappers (`src\`) replace three game scripts; each loads the untouched
 |---|---|
 | `s_CSM_NT_NavigationUISystem` | `RequestCreateNavigationTrack` returns nothing for objective NavTypes (`HIDDEN`) |
 | `c_UMG_BigWorld_InteractingObject_MultiList_K3` | after `OnShow` / `OnListInitFinished`, `MoreLikeAAA_Prompt` aligns the prompt list to the bottom-right and pads it to sit above the hints |
-| `c_UMG_Common_Operation` | filters the hint lists from the game's OperationTable and the `Check*` functions; its per-frame tick drives `MoreLikeAAA_Ragdoll` and tells `MoreLikeAAA_Prompt` how many hint rows show |
+| `c_UMG_Common_Operation` | filters the hint lists from the game's OperationTable and the `Check*` functions; its per-frame tick drives `MoreLikeAAA_Ragdoll` and `MoreLikeAAA_Seats` and tells `MoreLikeAAA_Prompt` how many hint rows show |
+
+Seats: the game's sittable benches are "claims" (rows of its claim table: a position, up to three
+places to sit and a chair entity that brings the sit prompt and animations). Town props can't be
+found at runtime (the game draws them through FastGeo, invisible to scripts), so
+`MoreLikeAAA_SeatData.lua` lists every placed seat, extracted from the map files by
+`..\Extract-Seats.ps1` (rerun it after a game update that changes the map). Within 20 m of the
+player `MoreLikeAAA_Seats` adds a claim for each, built like the game's own (places along the
+seat's front edge), hides the bench prop the chair entity brings, and skips the healing and the
+sit report the game's chairs do; claims 60 m away are removed again.
 
 `MoreLikeAAA_Config` holds the settings, the debug logs (off) and the hook helper. Cost per frame: a few
-comparisons on foot; while riding, one look at the player's position plus arithmetic, and every
+comparisons on foot (once a second, a look at the seats in the 3 x 3 grid cells around you); while riding, one look at the player's position plus arithmetic, and every
 half second a look through all pawns and placed actors for NPCs of the kinds that can fall. Does
 not conflict with mods that replace
 `s_CSM_N_Navigation.luac` (DragoHorse, Solid Characters).

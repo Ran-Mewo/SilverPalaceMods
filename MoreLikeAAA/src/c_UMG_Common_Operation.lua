@@ -7,12 +7,13 @@
 -- still sees a gap-free list.
 --
 -- This widget is also the mod's clock: it runs every frame and knows whether you ride, so it
--- ticks the NPC knockdown and the debug-log writer, and it tells the interaction prompt (which
--- sits above the hints) how many hint rows show.
+-- ticks the NPC knockdown, the seats and the debug-log writer, and it tells the interaction
+-- prompt (which sits above the hints) how many hint rows show.
 local C = require("MoreLikeAAA_Operation_Orig")
 local Config = require("MoreLikeAAA_Config")
 local Prompt = require("MoreLikeAAA_Prompt")
 local Ragdoll = require("MoreLikeAAA_Ragdoll")
+local Seats = require("MoreLikeAAA_Seats")
 
 -- Hint name -> OperationEntryTable IDs (on foot; riding/flying hints are separate entries).
 local HINTS = {
@@ -84,6 +85,7 @@ Config.After(C, "OnHidden", Rows(false))
 Config.After(C, "OnCoreTick", function(self, DeltaTime)
   Ragdoll.Tick(DeltaTime, self.bInRide)
   Prompt.Tick()
+  Seats.Tick(DeltaTime)
   if Config.LOGGING then
     Config.Flush()
   end
