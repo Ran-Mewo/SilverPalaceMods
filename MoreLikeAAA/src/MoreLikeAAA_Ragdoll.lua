@@ -213,7 +213,7 @@ local function Scan(here, pawn)
   end
 end
 
-local function Knock(actor, rig, pa, at, speed)
+local function Knock(actor, rig, pa, at, speed, by)
   local Channel, Response = UE.ECollisionChannel, UE.ECollisionResponse
   local m = rig.mesh
   local rec = {
@@ -261,7 +261,7 @@ local function Knock(actor, rig, pa, at, speed)
     m:SetAllPhysicsLinearVelocity(walk, false)
   end
   Try(Call, m, "SetAllUseCCD", true)
-  Log("knocked down %s (%s, physics %s) at %.0f km/h", actor, rig.kind, rig.own and "own" or pa, speed * 0.036)
+  Log("knocked down %s (%s, physics %s) at %.0f km/h by %s", actor, rig.kind, rig.own and "own" or pa, speed * 0.036, by)
 end
 
 -- Undoes a knockdown. Each step on its own: one failing engine call must not leave the rest undone.
@@ -313,6 +313,7 @@ local function Body(pawn)
       m:SetCollisionEnabled(UE.ECollisionEnabled.QueryAndPhysics)
       m:SetCollisionResponseToChannel(UE.ECollisionChannel.ECC_PhysicsBody, UE.ECollisionResponse.ECR_Block)
     end
+    Log("body of %s: %s, physics asset %s", pawn, m or "none", m and Try(Call, m, "GetPhysicsAsset"))
   end
   return m
 end
@@ -348,11 +349,11 @@ local function Hit(actor, rig, horse, here, vx, vy, dt)
   if not at or not InReach(at, here, vx, vy) then
     return
   end
-  local ok, touch = pcall(Touches, horse, m, vx, vy, dt)
-  if ok and touch == false then
+  local measured, touch = pcall(Touches, horse, m, vx, vy, dt)
+  if measured and touch == false then
     return
-  elseif not ok or touch == nil then
-    LogOnce("horse without a physics asset (%s): knocking down by the hit zone", ok and "none" or touch)
+  elseif not measured or touch == nil then
+    LogOnce("horse without a physics asset (%s): knocking down by the hit zone", measured and "none" or touch)
   end
   local pa = rig.pa
   if not Valid(pa) then pa = learned[rig.skeleton] end
@@ -361,7 +362,7 @@ local function Hit(actor, rig, horse, here, vx, vy, dt)
     LogOnce("can't knock down %s: no physics asset seen for it or anyone else yet", rig.kind)
     return
   end
-  local ok, err = pcall(Knock, actor, rig, pa, at, math.sqrt(vx * vx + vy * vy))
+  local ok, err = pcall(Knock, actor, rig, pa, at, math.sqrt(vx * vx + vy * vy), measured and touch and "the horse's body" or "the hit zone")
   if not ok then
     -- Undo it and leave that one NPC alone (sitting, mid-animation...); everyone else still falls.
     known[actor] = false

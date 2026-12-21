@@ -570,7 +570,7 @@ do
   local _, told = Ride(nil, 1000, 6)
   local log = Log("Ragdoll.txt") or ""
   assert(told == events and Writes - before == 1, "with logs on: " .. told .. "; log written " .. Writes - before .. " times")
-  assert(log:match("knocked down SceneNPCActor_1 %(SceneNPCActor SK_D_Man_Master, physics PA_Body11%) at 36 km/h\r\n")
+  assert(log:match("knocked down SceneNPCActor_1 %(SceneNPCActor SK_D_Man_Master, physics PA_Body11%) at 36 km/h by the hit zone\r\n")
     and log:match("got up: SceneNPCActor_1 %(out of sight%)\r\n") and not log:match("StoryActor"), "wrong log:\n" .. log)
   Ride(nil, 1000, 100)
   local cost = Log("Ragdoll.txt") or ""
