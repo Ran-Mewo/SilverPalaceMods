@@ -341,9 +341,18 @@ do
     local horse = {loc = {X = 0, Y = 0, Z = 0}}
     function horse:K2_GetActorLocation() return {X = self.loc.X, Y = self.loc.Y, Z = self.loc.Z} end
     function horse:GetClass() return Class("SPCharacter_VehicleHorse") end
+    -- Its body: a physics asset only if `setup` gives it a shape (how far ahead of its middle it
+    -- reaches, how wide, how high), else none.
+    horse.Mesh = {name = "HorseMesh"}
+    Record(horse.Mesh, "SetCollisionEnabled", "SetCollisionResponseToChannel")
+    function horse.Mesh:K2_GetClosestPointOnPhysicsAsset(at)
+      local s, l = horse.shape, horse.loc
+      local function Clamp(v, a, b) return math.max(a, math.min(v, b)) end
+      return s ~= nil, s and {X = Clamp(at.X, l.X - 120, l.X + s.front), Y = Clamp(at.Y, -s.side, s.side), Z = Clamp(at.Z, s.low, s.top)}
+    end
     local people = {Townsperson("SceneNPCActor_1", 500), Actor("StoryActor_1", "PlotActorStory", 300)}
     people[2].meshes = {}
-    if setup then setup(people) end
+    if setup then setup(people, horse) end
     for _, k in ipairs({"APlotActorBase", "APawn", "USkeletalMeshComponent"}) do
       UE[k] = {StaticClass = function() return k end}
     end
@@ -366,6 +375,10 @@ do
     UE.EDetachmentRule = {KeepWorld = 1}
     UE.FVector = function(x, y, z) return {X = x, Y = y, Z = z} end
     UE.FHitResult = function() return {} end
+    UE.UKismetSystemLibrary = {GetComponentBounds = function(m) -- an NPC: 50 cm wide, 180 cm high
+      local l = m:K2_GetComponentLocation()
+      return {X = l.X, Y = l.Y, Z = l.Z + 90}, {X = 25, Y = 25, Z = 90}, 100
+    end}
     _SP.GetWorld = function() return {} end
     _SP.ModuleManager = {CurrentModuleType = 0}
     _SP.CommonDefine.ModuleType = {HorseRace = 99}
@@ -397,25 +410,6 @@ do
       if same then return c end
     end
   end
-  -- The impact: bone -> the speed it was given (checked to be a change of speed, not a force).
-  local function Impulses(calls)
-    local by = {}
-    for _, c in ipairs(calls) do
-      if c[2] == "AddImpulse" then
-        assert(c[5] == true, "an impulse that depends on mass")
-        by[c[4]] = c[3]
-      end
-    end
-    return by
-  end
-  -- Two rides that differ only in `setup`, with the same chances (restitution, friction).
-  local function Ratio(setup)
-    math.randomseed(7)
-    local a = Impulses(Ride(nil, 1000, 1)).pelvis.X
-    math.randomseed(7)
-    return Impulses(Ride(nil, 1000, 1, setup)).pelvis.X / a
-  end
-
   -- Galloping (10 m/s) through a townsperson and past a story NPC; then 30+ m on.
   local calls, events = Ride(nil, 1000, 6)
   assert(events:match("^down SceneNPCActor_1 @4; up SceneNPCActor_1 @%d+$"), "wrong knockdowns: " .. events)
@@ -423,26 +417,20 @@ do
   assert(Find(calls, "LeaderMesh", "SetCollisionResponseToAllChannels", 2) and not Find(calls, "LeaderMesh", "SetCollisionResponseToChannel"),
     "the body ignores something")
   assert(Find(calls, "LeaderMesh", "K2_DetachFromComponent", 1, 1, 1, true), "body not detached from the NPC")
-  -- The impact, hit dead centre at 10 m/s by a 500 kg horse (70 kg body): the parts the chest
-  -- reaches (hips, head) are pushed on at about the horse's speed (a bounce of 0.1-0.4, less the
-  -- body's share of the weight, plus friction), never sideways; the feet (below the chest) not at
-  -- all; the rounded chest lifts the head and presses the hips down, so the body tips over. No
-  -- scripted motion besides: no set speeds, no spin. Continuous collision keeps fast bodies out of walls.
-  local hit = Impulses(calls)
-  assert(hit.pelvis and hit.head and not hit.foot, "struck the wrong parts")
-  for bone, v in pairs(hit) do
-    assert(v.X >= 850 and v.X <= 1230 and v.Y == 0, bone .. " pushed " .. v.X .. " " .. v.Y)
-  end
-  assert(hit.head.Z > 0 and hit.pelvis.Z < 0, "the chest's shape ignored: head " .. hit.head.Z .. ", hips " .. hit.pelvis.Z)
-  assert(not Find(calls, "LeaderMesh", "SetPhysicsLinearVelocity") and not Find(calls, "LeaderMesh", "SetAllPhysicsAngularVelocityInDegrees")
-    and not Find(calls, "LeaderMesh", "SetAllPhysicsLinearVelocity"), "scripted motion")
+  -- No scripted motion: no pushes, set speeds or spin. The engine does it all, with continuous
+  -- collision so fast bodies don't pass through walls, and the horse's own body collides with ragdolls.
+  assert(not Find(calls, "LeaderMesh", "AddImpulse") and not Find(calls, "LeaderMesh", "SetPhysicsLinearVelocity")
+    and not Find(calls, "LeaderMesh", "SetAllPhysicsAngularVelocityInDegrees") and not Find(calls, "LeaderMesh", "SetAllPhysicsLinearVelocity"),
+    "scripted motion")
   assert(Find(calls, "LeaderMesh", "SetAllUseCCD", true), "no continuous collision")
+  assert(Find(calls, "HorseMesh", "SetCollisionEnabled", 3) and Find(calls, "HorseMesh", "SetCollisionResponseToChannel", 4, 2),
+    "the horse's body does not collide with ragdolls")
   -- Got up once 25 m away: physics off, collision and attachment back as they were.
   assert(Find(calls, "LeaderMesh", "SetSimulatePhysics", false) and Find(calls, "LeaderMesh", "SetCollisionProfileName", "NoCollision")
     and Find(calls, "LeaderMesh", "SetCollisionEnabled", 0) and Find(calls, "LeaderMesh", "K2_SetRelativeTransform", "saved-transform")
     and Find(calls, "LeaderMesh", "K2_AttachToComponent", {name = "DefaultRoot"}, "None", 0, 0, 0, true), "not restored")
   for _, c in ipairs(calls) do
-    assert(c[1] == "LeaderMesh", "touched " .. tostring(c[1]) .. " " .. tostring(c[2]))
+    assert(c[1] == "LeaderMesh" or c[1] == "HorseMesh", "touched " .. tostring(c[1]) .. " " .. tostring(c[2]))
   end
   -- The horse's whole front counts: they fall as its nose reaches them (2 m ahead of its middle),
   -- its shoulder clips someone 1.3 m off its path, someone 1.5 m off is missed.
@@ -474,38 +462,19 @@ do
     end
   end)
   assert(played == "down SceneNPCActor_1 @4", "got up while being pushed around: " .. played)
-  -- No two hits alike (bounce and friction vary); clipped on one side: pushed out to that side and
-  -- dragged on; physics in the numbers: half the speed, half the push; someone walking towards the
-  -- horse is hit harder (and keeps walking into the fall), one walking away softer; a heavier
-  -- body moves less.
-  local seen = {}
-  for seed = 1, 6 do
-    math.randomseed(seed)
-    seen[string.format("%.0f", Impulses(Ride(nil, 1000, 1)).pelvis.X)] = true
-  end
-  assert(next(seen, next(seen, next(seen))), "hits look alike")
-  for _, y in ipairs({60, -60}) do
-    local v = Impulses(Ride(nil, 1000, 1, function(p) p[1].loc.Y = y end)).pelvis
-    assert(v.Y * y > 0 and v.X > 0, "not pushed out to their side and on: " .. v.X .. " " .. v.Y)
-  end
-  math.randomseed(7)
-  local gallop = Impulses(Ride(nil, 1000, 1)).pelvis.X
-  math.randomseed(7)
-  local trot = Impulses(Ride(nil, 500, 2)).pelvis.X
-  assert(math.abs(trot / gallop - 0.5) < 1e-9, "a trot does not push half as hard: " .. trot / gallop)
-  local towards = Ratio(function(p) p[1].GetVelocity = function() return {X = -200, Y = 0, Z = 0} end end)
-  local walking = Ratio(function(p) p[1].GetVelocity = function() return {X = 300, Y = 0, Z = 0} end end)
-  assert(math.abs(towards - 1.2) < 1e-9 and math.abs(walking - 0.7) < 1e-9, "the NPC's own motion ignored: " .. towards .. " " .. walking)
+  -- Someone walking keeps their motion into the fall.
   local kept = Ride(nil, 1000, 1, function(p) p[1].GetVelocity = function() return {X = -200, Y = 0, Z = 0} end end)
   assert(Find(kept, "LeaderMesh", "SetAllPhysicsLinearVelocity", {X = -200, Y = 0, Z = 0}, false), "walking motion not kept")
-  local heavy = Ratio(function(p) p[1].meshes[1].mass = 140 end)
-  assert(math.abs(heavy - (500 / 640) / (500 / 570)) < 1e-9, "weight ignored: " .. heavy)
-  -- One impact per knockdown: riding over the body later leaves it to the collision.
-  local count = 0
-  for _, c in ipairs(Ride(nil, 1000, 3, function(p) p[1].meshes[1].lands = {X = 1500, Y = 0, Z = 0} end)) do
-    if c[2] == "AddImpulse" then count = count + 1 end
-  end
-  assert(count == 2, "body pushed by script after the hit: " .. count .. " impulses")
+  -- With a physics asset on the horse (here its body reaches 60 cm ahead of its middle, 30 cm to
+  -- each side, 60-170 cm up) they fall when its body will be inside theirs within two frames: at
+  -- a trot later than the hit zone would have them fall; someone the zone reaches but its body
+  -- passes by (1 m beside its path) stays standing.
+  local function Shaped(_, horse) horse.shape = {front = 60, side = 30, low = 60, top = 170} end
+  local zone = select(2, Ride(nil, 500, 2)):match("@(%d+)")
+  local body = select(2, Ride(nil, 500, 2, Shaped)):match("@(%d+)")
+  assert(zone and body and tonumber(body) > tonumber(zone), "did not wait for the horse's body: zone @" .. tostring(zone) .. ", body @" .. tostring(body))
+  assert(select(2, Ride(nil, 1000, 2, function(p) p[1].loc.Y = 100 end)) ~= "", "the zone missed")
+  assert(select(2, Ride(nil, 1000, 2, function(p, horse) p[1].loc.Y = 100 Shaped(p, horse) end)) == "", "knocked down without being touched")
   -- Someone walking a route (a character): the capsule left where they stood lets everyone and the
   -- body through while down; own physics asset.
   local maid
@@ -601,14 +570,14 @@ do
   local _, told = Ride(nil, 1000, 6)
   local log = Log("Ragdoll.txt") or ""
   assert(told == events and Writes - before == 1, "with logs on: " .. told .. "; log written " .. Writes - before .. " times")
-  assert(log:match("knocked down SceneNPCActor_1 %(SceneNPCActor SK_D_Man_Master, physics PA_Body11%) at 36 km/h: 2 body parts struck\r\n")
+  assert(log:match("knocked down SceneNPCActor_1 %(SceneNPCActor SK_D_Man_Master, physics PA_Body11%) at 36 km/h\r\n")
     and log:match("got up: SceneNPCActor_1 %(out of sight%)\r\n") and not log:match("StoryActor"), "wrong log:\n" .. log)
   Ride(nil, 1000, 100)
   local cost = Log("Ragdoll.txt") or ""
   assert(cost:match("cost of the last 1000 frames: 2.000 ms a frame, 2 ms at worst; 3 actors looked through at a time, 0 NPCs watched\r\n"),
     "cost not logged:\n" .. cost)
   os.clock, Logging = clock, false
-  print("OK knockdown: townspeople and patrollers, a physical impact by where and how fast they are hit, restored out of sight; errors undone")
+  print("OK knockdown: townspeople and patrollers, hit by the horse's own body, restored out of sight; errors undone")
 end
 
 ---------------------------------------------------------------------------------------------

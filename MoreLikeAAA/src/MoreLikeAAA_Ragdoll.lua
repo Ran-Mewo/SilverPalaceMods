@@ -15,8 +15,11 @@
 -- crowd) without a skeleton, so there is nothing to ragdoll. Named characters (placed NPCs with
 -- their own model instead of the shared SK_D_ townsfolk ones, e.g. MyBarley) are left standing.
 --
--- A knockdown detaches the posing mesh from its actor (so a route can't drag it along), lets the
--- horse through the actor's capsule and simulates the mesh; getting up undoes every change.
+-- The hit is the engine's: the player's body (the horse's while riding) collides with ragdolls as
+-- animated, and an NPC turns into a ragdoll the moment the horse's physics asset will touch their
+-- bounds (a fixed hit zone only for a horse without a physics asset). A knockdown detaches the
+-- posing mesh from its actor (so a route can't drag it along), lets everything through the actor's
+-- capsule and simulates the mesh, colliding with everything; getting up undoes every change.
 -- Ticked every frame by the control-hint widget, which knows whether you ride. Cost: nothing on
 -- foot; riding, a look at the actors around every SCAN seconds and plain arithmetic per frame.
 -- With logs on, the log says now and then what that came to.
@@ -34,8 +37,6 @@ local HIT_HEIGHT = 250    -- cm
 local MIN_DOWN = 3        -- s down at least
 local MAX_DOWN_TIME = 120 -- s down at most, counted from the last time the body was moved
 local MOVED = 50          -- cm a body moves between two looks to count as pushed around
-local HORSE_MASS = 500    -- kg
-local CHEST_LOW, CHEST_MID, CHEST_TOP = 60, 120, 170 -- cm above the ground: the horse's chest (its legs below hit by collision)
 local FAST_MEMORY = 0.3   -- s the horse's top speed counts for
 local GENERIC = "^SK_D_"  -- the shared townsfolk models
 
@@ -49,7 +50,7 @@ local looked = 0                         -- actors gone through at the last look
 local known = setmetatable({}, {__mode = "k"}) -- actor -> false (never falls), its class, or its rig
 local kinds = setmetatable({}, {__mode = "k"}) -- class -> its name if in RagdollWho, else false
 local learned = {}                       -- physics assets seen: by skeleton, and "any"
-local bones = {}                         -- skeleton -> its bone names
+local bodies = setmetatable({}, {__mode = "k"}) -- player pawn (or horse) -> its body mesh, made solid; false = none
 local said = {}                          -- things logged once
 local pause = 0                          -- after an error: nothing happens until then
 local Clock = os.clock or function() return 0 end
@@ -100,10 +101,6 @@ local function LogOnce(format, ...)
       Log("%s", text)
     end
   end
-end
-
-local function Rand(a, b)
-  return a + (b - a) * math.random()
 end
 
 -- What to ragdoll: the mesh that drives the NPC's pose, and the physics asset to give it (its
@@ -216,67 +213,7 @@ local function Scan(here, pawn)
   end
 end
 
--- The horse's chest striking a body, as a rigid contact. Every body part it reaches (CHEST_LOW to
--- CHEST_TOP above the feet) is pushed out along the chest's surface where it touches (the hit zone
--- of InReach, rounded top to bottom) by the closing speed there: bouncing off by restitution e,
--- weighed by horse against body mass, and dragged along the surface by friction mu. Everything
--- after that is the engine's simulation. Returns how many parts were struck.
-local function Impact(m, rig, actor, here, vx, vy)
-  local speed = math.sqrt(vx * vx + vy * vy)
-  local fx, fy = vx / speed, vy / speed
-  local mass = Try(Call, m, "GetMass") or 0
-  local share = HORSE_MASS / (HORSE_MASS + (mass > 0 and mass or 70))
-  local e, mu = Rand(0.1, 0.4), Rand(0.3, 0.7) -- soft body, clothes, angle: no two hits alike
-  local walk = Try(Call, actor, "GetVelocity") -- an NPC walking on keeps their motion
-  local wx, wy = walk and walk.X or 0, walk and walk.Y or 0
-  if wx ~= 0 or wy ~= 0 then
-    m:SetAllPhysicsLinearVelocity(UE.FVector(wx, wy, 0), false)
-  end
-  Try(Call, m, "SetAllUseCCD", true) -- fast bodies don't pass through walls
-  local names = bones[rig.skeleton]
-  if not names then
-    names = {}
-    for i = 1, m:GetNumBones() do
-      names[i] = m:GetBoneName(i - 1)
-    end
-    bones[rig.skeleton] = names
-  end
-  local at, ground = {}, math.huge
-  for i, bone in ipairs(names) do
-    at[i] = m:GetSocketLocation(bone)
-    ground = math.min(ground, at[i].Z)
-  end
-  local rx, ry, struck = vx - wx, vy - wy, 0 -- the horse's speed against the body's
-  for i, bone in ipairs(names) do
-    local p = at[i]
-    local h = p.Z - ground
-    if h >= CHEST_LOW and h <= CHEST_TOP then
-      local dx, dy = p.X - here.X, p.Y - here.Y
-      local a = math.max(-HIT_BACK, math.min(dx * fx + dy * fy, HIT_NOSE)) -- nearest point of the horse's line
-      local nx, ny = dx - a * fx, dy - a * fy
-      local out = math.sqrt(nx * nx + ny * ny)
-      if out < 1 then
-        nx, ny, out = fx, fy, 1
-      end
-      local k = (h - CHEST_MID) / (CHEST_TOP - CHEST_LOW) -- the chest's slope: up above its middle, down below
-      local l = out * math.sqrt(1 + k * k)
-      local nz = k * out / l
-      nx, ny = nx / l, ny / l
-      local closing = rx * nx + ry * ny
-      if closing > 0 then
-        local push = (1 + e) * share * closing
-        local tx, ty, tz = rx - closing * nx, ry - closing * ny, -closing * nz -- the surface sliding past
-        local slide = math.sqrt(tx * tx + ty * ty + tz * tz)
-        local drag = slide > 0 and math.min(share * slide, mu * push) / slide or 0
-        m:AddImpulse(UE.FVector(push * nx + drag * tx, push * ny + drag * ty, push * nz + drag * tz), bone, true)
-        struck = struck + 1
-      end
-    end
-  end
-  return struck
-end
-
-local function Knock(actor, rig, pa, at, here, vx, vy)
+local function Knock(actor, rig, pa, at, speed)
   local Channel, Response = UE.ECollisionChannel, UE.ECollisionResponse
   local m = rig.mesh
   local rec = {
@@ -317,9 +254,14 @@ local function Knock(actor, rig, pa, at, here, vx, vy)
     error("physics asset " .. Name(pa) .. " makes no ragdoll for " .. rig.skeleton)
   end
   m:WakeAllRigidBodies()
-  local struck = Impact(m, rig, actor, here, vx, vy)
-  Log("knocked down %s (%s, physics %s) at %.0f km/h: %d body parts struck", actor, rig.kind, rig.own and "own" or pa,
-    math.sqrt(vx * vx + vy * vy) * 0.036, struck)
+  -- The engine takes over from here; it only needs what the NPC was doing (walking on into the
+  -- fall) and continuous collision (fast bodies don't pass through walls). The horse's body does the hitting.
+  local walk = Try(Call, actor, "GetVelocity")
+  if walk and (walk.X ~= 0 or walk.Y ~= 0) then
+    m:SetAllPhysicsLinearVelocity(walk, false)
+  end
+  Try(Call, m, "SetAllUseCCD", true)
+  Log("knocked down %s (%s, physics %s) at %.0f km/h", actor, rig.kind, rig.own and "own" or pa, speed * 0.036)
 end
 
 -- Undoes a knockdown. Each step on its own: one failing engine call must not leave the rest undone.
@@ -360,12 +302,57 @@ local function InReach(at, here, vx, vy)
   return along > -HIT_BACK and across * across + beyond * beyond < HIT_RADIUS * HIT_RADIUS and math.abs(at.Z - here.Z) < HIT_HEIGHT
 end
 
--- The horse is close to a standing NPC: knock them down if it really reaches them.
-local function Hit(actor, rig, here, vx, vy)
+-- The player's body (the horse's while riding) collides with ragdolls as it is animated: the
+-- engine resolves every hit with its real shape, speed and materials.
+local function Body(pawn)
+  local m = bodies[pawn]
+  if m == nil then
+    m = Try(Get, pawn, "Mesh") or false
+    bodies[pawn] = m
+    if m then
+      m:SetCollisionEnabled(UE.ECollisionEnabled.QueryAndPhysics)
+      m:SetCollisionResponseToChannel(UE.ECollisionChannel.ECC_PhysicsBody, UE.ECollisionResponse.ECR_Block)
+    end
+  end
+  return m
+end
+
+-- The times between t0 and t1 at which p + v t lies between lo and hi (none: t0 > t1).
+local function Within(p, v, lo, hi, t0, t1)
+  if v == 0 then
+    return (p < lo or p > hi) and math.huge or t0, t1
+  end
+  local a, b = (lo - p) / v, (hi - p) / v
+  return math.max(t0, math.min(a, b)), math.min(t1, math.max(a, b))
+end
+
+-- Will the horse's body (its physics asset, as animated) be inside this NPC's (their bounds)
+-- within two frames, moving on as it does? nil: the horse has no physics asset.
+local function Touches(horse, m, vx, vy, dt)
+  local c, e = UE.UKismetSystemLibrary.GetComponentBounds(m)
+  local found, p = horse:K2_GetClosestPointOnPhysicsAsset(c)
+  if not found then
+    return nil
+  end
+  local t0, t1 = Within(p.X, vx, c.X - e.X, c.X + e.X, 0, 2 * dt)
+  t0, t1 = Within(p.Y, vy, c.Y - e.Y, c.Y + e.Y, t0, t1)
+  t0, t1 = Within(p.Z, 0, c.Z - e.Z, c.Z + e.Z, t0, t1)
+  return t0 <= t1
+end
+
+-- The horse is close to a standing NPC: knock them down the moment its body reaches them (by the
+-- hit zone alone if the horse has no physics asset).
+local function Hit(actor, rig, horse, here, vx, vy, dt)
   local m = rig.mesh
   local at = Valid(actor) and Valid(m) and Try(Call, m, "K2_GetComponentLocation")
   if not at or not InReach(at, here, vx, vy) then
     return
+  end
+  local ok, touch = pcall(Touches, horse, m, vx, vy, dt)
+  if ok and touch == false then
+    return
+  elseif not ok or touch == nil then
+    LogOnce("horse without a physics asset (%s): knocking down by the hit zone", ok and "none" or touch)
   end
   local pa = rig.pa
   if not Valid(pa) then pa = learned[rig.skeleton] end
@@ -374,7 +361,7 @@ local function Hit(actor, rig, here, vx, vy)
     LogOnce("can't knock down %s: no physics asset seen for it or anyone else yet", rig.kind)
     return
   end
-  local ok, err = pcall(Knock, actor, rig, pa, at, here, vx, vy)
+  local ok, err = pcall(Knock, actor, rig, pa, at, math.sqrt(vx * vx + vy * vy))
   if not ok then
     -- Undo it and leave that one NPC alone (sitting, mid-animation...); everyone else still falls.
     known[actor] = false
@@ -392,6 +379,7 @@ local function Step(dt, riding)
     px = nil
     return
   end
+  local body = Body(pawn)
   if clock >= nextScan then
     nextScan = clock + SCAN
     -- Who gets up: out of sight, after a while, or when the NPC is gone.
@@ -439,7 +427,7 @@ local function Step(dt, riding)
   for _, e in ipairs(near) do
     local dx, dy = e.x - x, e.y - y
     if dx * dx + dy * dy < CLOSE * CLOSE and not down[e.actor] and known[e.actor] then
-      Hit(e.actor, e.rig, here, fastX, fastY)
+      Hit(e.actor, e.rig, body, here, fastX, fastY, dt)
       if down[e.actor] then
         break -- one a frame: making a ragdoll takes a moment, a group falling at once would stall the frame
       end

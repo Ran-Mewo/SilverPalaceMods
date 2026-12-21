@@ -11,12 +11,10 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
 - **Generic control hints hidden** (bottom right): Jump, Dash, Walk/Run, Function Wheel, Summon
   Mount. Context hints stay: Grab, Inspect, vault/climb at ledges, riding, flying, exit inspect...
 - **NPC knockdown**: ride into a town NPC at speed and they are thrown and fall (ragdoll); they get
-  back up once you are out of sight. The hit is a physical collision: every body part the horse's
-  chest strikes gets the push a real impact gives it, by the speed it closes in at, the direction
-  the chest faces there, horse against body weight, bounce and friction. A head-on hit shoves the
-  torso while the legs lag, a side clip throws them out and spins them, a gallop hits twice as hard
-  as a trot, someone walking keeps their motion. After that it is all the engine's simulation, and
-  bodies collide with everything: you, your horse, other people and vehicles push them around.
+  back up once you are out of sight. The hit is the engine's own physics: they turn into a ragdoll
+  the moment the horse's body reaches them, and the horse's real, animated body (chest, legs,
+  hooves) collides with them at its real speed. Someone walking keeps their motion into the fall.
+  Bodies collide with everything: you, your horse, other people and vehicles push them around.
   Nobody gets up while being pushed around.
   Who falls: townspeople standing around and people walking fixed routes (maids, enforcers). Not
   the walking crowd (those are not real characters: nothing to ragdoll), named characters you can
