@@ -74,6 +74,14 @@ the community key list (downloaded to `common\keys.json` if missing), and needs 
 (`cargo install --git https://github.com/trumank/retoc retoc_cli`). Work files go to `decompiled\`
 and are removed afterwards; the output is sorted, so a rerun only changes what the game changed.
 
+## License
+
+[PolyForm Shield License 1.0.0](LICENSE.md) (<https://polyformproject.org/licenses/shield/1.0.0>), for this
+repository and every earlier commit of it. You may use, change and share this work, but not to
+make a product that competes with it. Anyone you pass it on to must get the license terms and the
+`Required Notice:` line in [LICENSE.md](LICENSE.md). The game's own files that a build copies into
+the paks are not covered.
+
 ## Use at your own risk
 
 Silver Palace is an online game. These mods only change what your own client shows (HUD, graphics
