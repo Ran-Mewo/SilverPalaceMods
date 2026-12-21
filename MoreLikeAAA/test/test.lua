@@ -267,9 +267,7 @@ do
     local m = {name = name, actor = actor, asset = asset, parent = actor.root, simulating = false}
     Record(m, "SetPhysicsAsset", "SetCollisionObjectType", "SetCollisionResponseToAllChannels", "SetCollisionResponseToChannel",
       "SetCollisionEnabled", "SetCollisionProfileName", "SetAllBodiesSimulatePhysics", "WakeAllRigidBodies",
-      "SetAllPhysicsLinearVelocity", "SetPhysicsLinearVelocity", "SetAllPhysicsAngularVelocityInDegrees", "K2_SetRelativeTransform",
-      "AddImpulse", "SetAllUseCCD")
-    function m:GetMass() return self.mass or 70 end
+      "SetAllPhysicsLinearVelocity", "SetPhysicsLinearVelocity", "SetAllPhysicsAngularVelocityInDegrees", "K2_SetRelativeTransform")
     function m:SetSimulatePhysics(on)
       Calls[#Calls + 1] = {self.name, "SetSimulatePhysics", on}
       Events[#Events + 1] = (on and "down " or "up ") .. self.actor.name .. " @" .. Tick
@@ -341,18 +339,9 @@ do
     local horse = {loc = {X = 0, Y = 0, Z = 0}}
     function horse:K2_GetActorLocation() return {X = self.loc.X, Y = self.loc.Y, Z = self.loc.Z} end
     function horse:GetClass() return Class("SPCharacter_VehicleHorse") end
-    -- Its body: a physics asset only if `setup` gives it a shape (how far ahead of its middle it
-    -- reaches, how wide, how high), else none.
-    horse.Mesh = {name = "HorseMesh"}
-    Record(horse.Mesh, "SetCollisionEnabled", "SetCollisionResponseToChannel")
-    function horse.Mesh:K2_GetClosestPointOnPhysicsAsset(at)
-      local s, l = horse.shape, horse.loc
-      local function Clamp(v, a, b) return math.max(a, math.min(v, b)) end
-      return s ~= nil, s and {X = Clamp(at.X, l.X - 120, l.X + s.front), Y = Clamp(at.Y, -s.side, s.side), Z = Clamp(at.Z, s.low, s.top)}
-    end
     local people = {Townsperson("SceneNPCActor_1", 500), Actor("StoryActor_1", "PlotActorStory", 300)}
     people[2].meshes = {}
-    if setup then setup(people, horse) end
+    if setup then setup(people) end
     for _, k in ipairs({"APlotActorBase", "APawn", "USkeletalMeshComponent"}) do
       UE[k] = {StaticClass = function() return k end}
     end
@@ -375,10 +364,6 @@ do
     UE.EDetachmentRule = {KeepWorld = 1}
     UE.FVector = function(x, y, z) return {X = x, Y = y, Z = z} end
     UE.FHitResult = function() return {} end
-    UE.UKismetSystemLibrary = {GetComponentBounds = function(m) -- an NPC: 50 cm wide, 180 cm high
-      local l = m:K2_GetComponentLocation()
-      return {X = l.X, Y = l.Y, Z = l.Z + 90}, {X = 25, Y = 25, Z = 90}, 100
-    end}
     _SP.GetWorld = function() return {} end
     _SP.ModuleManager = {CurrentModuleType = 0}
     _SP.CommonDefine.ModuleType = {HorseRace = 99}
@@ -410,6 +395,14 @@ do
       if same then return c end
     end
   end
+  local function Throws(calls)
+    local list = {}
+    for _, c in ipairs(calls) do
+      if c[2] == "SetAllPhysicsLinearVelocity" then list[#list + 1] = c[3] end
+    end
+    return list
+  end
+
   -- Galloping (10 m/s) through a townsperson and past a story NPC; then 30+ m on.
   local calls, events = Ride(nil, 1000, 6)
   assert(events:match("^down SceneNPCActor_1 @4; up SceneNPCActor_1 @%d+$"), "wrong knockdowns: " .. events)
@@ -417,20 +410,22 @@ do
   assert(Find(calls, "LeaderMesh", "SetCollisionResponseToAllChannels", 2) and not Find(calls, "LeaderMesh", "SetCollisionResponseToChannel"),
     "the body ignores something")
   assert(Find(calls, "LeaderMesh", "K2_DetachFromComponent", 1, 1, 1, true), "body not detached from the NPC")
-  -- No scripted motion: no pushes, set speeds or spin. The engine does it all, with continuous
-  -- collision so fast bodies don't pass through walls, and the horse's own body collides with ragdolls.
-  assert(not Find(calls, "LeaderMesh", "AddImpulse") and not Find(calls, "LeaderMesh", "SetPhysicsLinearVelocity")
-    and not Find(calls, "LeaderMesh", "SetAllPhysicsAngularVelocityInDegrees") and not Find(calls, "LeaderMesh", "SetAllPhysicsLinearVelocity"),
-    "scripted motion")
-  assert(Find(calls, "LeaderMesh", "SetAllUseCCD", true), "no continuous collision")
-  assert(Find(calls, "HorseMesh", "SetCollisionEnabled", 3) and Find(calls, "HorseMesh", "SetCollisionResponseToChannel", 4, 2),
-    "the horse's body does not collide with ragdolls")
+  -- Thrown on with the horse (hit dead centre), harder and higher within limits, and turning:
+  -- the middle of the body moves like the whole, head and feet differ (head or feet first).
+  local all = Throws(calls)[1]
+  assert(all.X >= 525 and all.X <= 770 and all.Y == 0 and all.Z >= all.X * 0.15 and all.Z <= all.X * 0.45, "throw " .. all.X .. " " .. all.Y .. " " .. all.Z)
+  local bone = {}
+  for _, c in ipairs(calls) do
+    if c[2] == "SetPhysicsLinearVelocity" then bone[c[5]] = c[3] end
+  end
+  assert(math.abs(bone.pelvis.X - all.X) < 1e-6 and math.abs(bone.pelvis.Z - all.Z) < 1e-6, "the body's middle is not thrown like the whole")
+  assert(math.abs(bone.head.X - bone.foot.X) > 100, "not tumbling: head " .. bone.head.X .. ", foot " .. bone.foot.X)
   -- Got up once 25 m away: physics off, collision and attachment back as they were.
   assert(Find(calls, "LeaderMesh", "SetSimulatePhysics", false) and Find(calls, "LeaderMesh", "SetCollisionProfileName", "NoCollision")
     and Find(calls, "LeaderMesh", "SetCollisionEnabled", 0) and Find(calls, "LeaderMesh", "K2_SetRelativeTransform", "saved-transform")
     and Find(calls, "LeaderMesh", "K2_AttachToComponent", {name = "DefaultRoot"}, "None", 0, 0, 0, true), "not restored")
   for _, c in ipairs(calls) do
-    assert(c[1] == "LeaderMesh" or c[1] == "HorseMesh", "touched " .. tostring(c[1]) .. " " .. tostring(c[2]))
+    assert(c[1] == "LeaderMesh", "touched " .. tostring(c[1]) .. " " .. tostring(c[2]))
   end
   -- The horse's whole front counts: they fall as its nose reaches them (2 m ahead of its middle),
   -- its shoulder clips someone 1.3 m off its path, someone 1.5 m off is missed.
@@ -462,19 +457,23 @@ do
     end
   end)
   assert(played == "down SceneNPCActor_1 @4", "got up while being pushed around: " .. played)
-  -- Someone walking keeps their motion into the fall.
-  local kept = Ride(nil, 1000, 1, function(p) p[1].GetVelocity = function() return {X = -200, Y = 0, Z = 0} end end)
-  assert(Find(kept, "LeaderMesh", "SetAllPhysicsLinearVelocity", {X = -200, Y = 0, Z = 0}, false), "walking motion not kept")
-  -- With a physics asset on the horse (here its body reaches 60 cm ahead of its middle, 30 cm to
-  -- each side, 60-170 cm up) they fall when its body will be inside theirs within two frames: at
-  -- a trot later than the hit zone would have them fall; someone the zone reaches but its body
-  -- passes by (1 m beside its path) stays standing.
-  local function Shaped(_, horse) horse.shape = {front = 60, side = 30, low = 60, top = 170} end
-  local zone = select(2, Ride(nil, 500, 2)):match("@(%d+)")
-  local body = select(2, Ride(nil, 500, 2, Shaped)):match("@(%d+)")
-  assert(zone and body and tonumber(body) > tonumber(zone), "did not wait for the horse's body: zone @" .. tostring(zone) .. ", body @" .. tostring(body))
-  assert(select(2, Ride(nil, 1000, 2, function(p) p[1].loc.Y = 100 end)) ~= "", "the zone missed")
-  assert(select(2, Ride(nil, 1000, 2, function(p, horse) p[1].loc.Y = 100 Shaped(p, horse) end)) == "", "knocked down without being touched")
+  -- No two falls alike; someone clipped on one side flies out to that side; a trot throws softer.
+  local seen = {}
+  for seed = 1, 6 do
+    math.randomseed(seed)
+    local v = Throws(Ride(nil, 1000, 1))[1]
+    seen[string.format("%.0f %.0f", v.X, v.Z)] = true
+  end
+  assert(next(seen, next(seen, next(seen))), "falls look alike")
+  for _, y in ipairs({60, -60}) do
+    local v = Throws(Ride(nil, 1000, 1, function(p) p[1].loc.Y = y end))[1]
+    assert(v.Y * y > 0, "not thrown to their side: " .. v.Y)
+  end
+  local trot = Throws(Ride(nil, 500, 2))[1]
+  assert(trot.X >= 262 and trot.X <= 385, "a trot throws as hard as a gallop: " .. trot.X)
+  -- Riding over the body again kicks it along, softer.
+  local kicks = Throws(Ride(nil, 1000, 3, function(p) p[1].meshes[1].lands = {X = 1500, Y = 0, Z = 0} end))
+  assert(#kicks == 2 and kicks[2].X >= 315 and kicks[2].X <= 462, "body not kicked along: " .. #kicks)
   -- Someone walking a route (a character): the capsule left where they stood lets everyone and the
   -- body through while down; own physics asset.
   local maid
@@ -570,14 +569,14 @@ do
   local _, told = Ride(nil, 1000, 6)
   local log = Log("Ragdoll.txt") or ""
   assert(told == events and Writes - before == 1, "with logs on: " .. told .. "; log written " .. Writes - before .. " times")
-  assert(log:match("knocked down SceneNPCActor_1 %(SceneNPCActor SK_D_Man_Master, physics PA_Body11%) at 36 km/h by the hit zone\r\n")
+  assert(log:match("knocked down SceneNPCActor_1 %(SceneNPCActor SK_D_Man_Master, physics PA_Body11%) at 36 km/h: thrown straight on, %a+ first\r\n")
     and log:match("got up: SceneNPCActor_1 %(out of sight%)\r\n") and not log:match("StoryActor"), "wrong log:\n" .. log)
   Ride(nil, 1000, 100)
   local cost = Log("Ragdoll.txt") or ""
   assert(cost:match("cost of the last 1000 frames: 2.000 ms a frame, 2 ms at worst; 3 actors looked through at a time, 0 NPCs watched\r\n"),
     "cost not logged:\n" .. cost)
   os.clock, Logging = clock, false
-  print("OK knockdown: townspeople and patrollers, hit by the horse's own body, restored out of sight; errors undone")
+  print("OK knockdown: townspeople and patrollers, thrown by where and how fast they are hit, kicked along, restored out of sight; errors undone")
 end
 
 ---------------------------------------------------------------------------------------------

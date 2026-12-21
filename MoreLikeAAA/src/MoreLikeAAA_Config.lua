@@ -32,6 +32,8 @@ Ragdolls 1
 RagdollWho PatrolNPC SceneNPCActor
 # Slowest horse speed that knocks people down, in cm/s (a trot is roughly 400, a gallop 1000+).
 RagdollMinSpeed 400
+# How hard they are thrown: 1 = at the horse's speed.
+RagdollForce 0.7
 # They get up once you are this many meters away (or after 2 minutes). No limit on how many lie there.
 RagdollRecoverDistance 25
 ]]
