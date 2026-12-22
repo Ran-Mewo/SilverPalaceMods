@@ -6,7 +6,7 @@
 # update that moves, adds or removes seats is picked up by the next build (Update-Mods.ps1).
 # The map cells are in the game's "Maps" IoStore containers, each encrypted with its own key: the
 # community key list (https://github.com/formagGinoo/silverpalace-keys) is downloaded to
-# common\keys.json if missing. Containers are unpacked oldest first, patches over them, so each
+# common\keys.json if missing, and again when it lacks a key. Containers are unpacked oldest first, patches over them, so each
 # cell is read as the game loads it. Where to sit on each kind of seat is measured on its mesh, from
 # the containers of the game's props. Work files go to decompiled\ and are removed afterwards.
 # Needs retoc (cargo install --git https://github.com/trumank/retoc retoc_cli) and the Lua runner
@@ -42,14 +42,21 @@ Write-Host "Reading the seats from the game's map files ($($Tocs.Count) containe
 
 # Every container key, by the key GUID in the container header (all zeros: the main key).
 $KeysFile = Join-Path $PSScriptRoot "common\keys.json"
-if (-not (Test-Path $KeysFile)) {
+function Save-Keys {
     Write-Host "Downloading the key list from $KeysUrl"
-    curl.exe -sSfL -o $KeysFile $KeysUrl
+    curl.exe -sSfL -o "$KeysFile.new" $KeysUrl
     if ($LASTEXITCODE) { throw "Could not download $KeysUrl" }
+    Move-Item -Force "$KeysFile.new" $KeysFile
 }
-$json = Get-Content $KeysFile -Raw | ConvertFrom-Json
-$Keys = @{ ("0" * 32) = $json.mainKey }
-foreach ($k in $json.dynamicKeys) { $Keys[$k.guid.ToUpper()] = $k.key }
+function Read-Keys {
+    $json = Get-Content $KeysFile -Raw | ConvertFrom-Json
+    $keys = @{ ("0" * 32) = $json.mainKey }
+    foreach ($k in $json.dynamicKeys) { $keys[$k.guid.ToUpper()] = $k.key }
+    $keys
+}
+$Fresh = -not (Test-Path $KeysFile)
+if ($Fresh) { Save-Keys }
+$Keys = Read-Keys
 
 # retoc takes one key, for containers without a key GUID: it reads a copy of each index with
 # the GUID cleared, next to a link to (or a copy of) the data.
@@ -63,7 +70,15 @@ $skipped = 0
 foreach ($t in $Tocs) {
     $bytes = [IO.File]::ReadAllBytes($t.FullName)
     $guid = (0..3 | ForEach-Object { [BitConverter]::ToUInt32($bytes, 0x40 + 4 * $_).ToString("X8") }) -join ""
-    if (-not $Keys.ContainsKey($guid)) { Write-Warning "No key for $($t.Name) ($guid)"; continue }
+    if (-not $Keys.ContainsKey($guid) -and -not $Fresh) { # a game update can bring new keys
+        $Fresh = $true
+        try { Save-Keys; $Keys = Read-Keys } catch { Write-Warning $_ }
+    }
+    if (-not $Keys.ContainsKey($guid)) {
+        Write-Warning "No key for $($t.Name) ($guid): its seats are missing until the key list has it"
+        $Fingerprint = "incomplete" # the next build tries again
+        continue
+    }
     for ($i = 0x40; $i -lt 0x50; $i++) { $bytes[$i] = 0 }
     [IO.File]::WriteAllBytes("$Work\c.utoc", $bytes)
     $data = $t.FullName -replace '\.utoc$', '.ucas'

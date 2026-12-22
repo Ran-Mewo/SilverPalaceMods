@@ -70,7 +70,7 @@ powershell -ExecutionPolicy Bypass -File Extract-Seats.ps1
 ```
 
 It reads the open world's map cells from the game's "Maps" containers, each with its own key from
-the community key list (downloaded to `common\keys.json` if missing), measures where to sit on each kind of
+the community key list (downloaded to `common\keys.json`, again when a key is missing), measures where to sit on each kind of
 seat on its mesh, and needs retoc
 (`cargo install --git https://github.com/trumank/retoc retoc_cli`). Work files go to `decompiled\`
 and are removed afterwards; the output is sorted, so a rerun only changes what the game changed.
