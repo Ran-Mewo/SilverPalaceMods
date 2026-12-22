@@ -3,7 +3,8 @@
 -- Wraps the game's GraphicsSettingSystem. Every time the game applies graphics settings (start-up,
 -- any change in the settings menu, every map load) it re-applies the console variables listed in
 -- <game>\SilverPalace\Saved\ClarityFix.txt, through the game's own ProcessCVarCommand.
--- The file is created with the defaults below on first start; edit it to tune, then change any
+-- The file is created with the defaults below on first start, and gets the ones added by later
+-- versions (unless it names them, commented out or not); edit it to tune, then change any
 -- graphics setting or travel to another map (or restart) to apply.
 
 local C = require("ClarityFix_GraphicsSettingSystem_Orig")
@@ -12,6 +13,7 @@ local FILE = "ClarityFix.txt"
 local DEFAULTS = [[
 # ClarityFix: one console command per line; text after # is ignored.
 # Applied at start-up, after any graphics setting change and after every map load.
+# Put a # in front of a line to leave that setting to the game (a deleted line comes back).
 # Delete this file to get the defaults back on the next start.
 
 # No depth-of-field blur on distant scenery (also removes it from cutscenes; photo mode keeps its own).
@@ -20,10 +22,16 @@ r.DepthOfFieldQuality 0
 r.SceneColorFringeQuality 0
 # No film grain.
 r.FilmGrain 0
+# DLSS Ray Reconstruction (NVIDIA RTX with DLSS on): cleaner ray traced lighting and reflections. Costs some FPS; 0 = off.
+r.NGX.DLSS.DenoiserMode 1
+# Its AI model, which then also does the upscaling and anti-aliasing: 5 = preset E, least flicker; 4 = D; 0 = NVIDIA's default.
+r.NGX.DLSSRR.Preset 5
 
 # Optional extras, remove the # to use (a removed line keeps its value until the game restarts):
 # Sharpening after DLSS/TAA. 0 = off, 0.3 subtle, 1 strong (too much gives halos).
 # r.Tonemapper.Sharpen 0.3
+# Texture sharpness with DLSS: -0.3 = the game's; lower = sharper but may shimmer, 0 = softer.
+# r.ViewTextureMipBias.Offset -0.3
 # r.MotionBlurQuality 0
 # r.VolumetricFog.GridPixelSize 8
 ]]
@@ -39,12 +47,23 @@ local function Commands(text)
   return list
 end
 
--- The commands in the file; without a file, the defaults (and the file is created).
+-- The commands in the file, with the defaults it doesn't name added to it; without a file, the
+-- defaults (and the file is created).
 local function Load()
   local ok, text = pcall(function()
     local Files, Saved = _SP.LoadManager, _SP.PathUtil.DirectoryType.Saved
     local text = Files:LoadFileToString(FILE, "ClarityFix", Saved)
     if type(text) == "string" and text ~= "" then
+      local added = ""
+      for block, name in DEFAULTS:gmatch("(#[^\n]*\n(r%.%S+)[^\n]*\n)") do
+        if not text:find(name, 1, true) then
+          added = added .. block
+        end
+      end
+      if added ~= "" then
+        text = text:gsub("%s*$", "") .. "\n\n" .. added
+        Files:SaveStringToFile(FILE, text, Saved)
+      end
       return text
     end
     Files:SaveStringToFile(FILE, DEFAULTS, Saved)

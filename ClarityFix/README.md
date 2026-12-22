@@ -11,12 +11,16 @@ Defaults (in `<game>\SilverPalace\Saved\ClarityFix.txt`, created on first start)
 | `r.DepthOfFieldQuality 0` | no depth-of-field blur on distant scenery (cutscenes lose it too; photo mode keeps its own) |
 | `r.SceneColorFringeQuality 0` | no chromatic aberration |
 | `r.FilmGrain 0` | no film grain |
+| `r.NGX.DLSS.DenoiserMode 1` | DLSS Ray Reconstruction, built into the game but with no option for it: cleaner ray traced lighting and reflections. Needs an NVIDIA RTX card and DLSS; costs some FPS (`0` = off) |
+| `r.NGX.DLSSRR.Preset 5` | its AI model, which then also does DLSS's upscaling and anti-aliasing: preset E, the one that flickered least |
 
-Optional (commented out in the file): `r.Tonemapper.Sharpen 0.3`, `r.MotionBlurQuality 0`,
+Optional (commented out in the file): `r.Tonemapper.Sharpen 0.3`, `r.ViewTextureMipBias.Offset -0.3`, `r.MotionBlurQuality 0`,
 `r.VolumetricFog.GridPixelSize 8`. Anisotropic filtering and mesh LOD distance are left to the game.
 
 Edit the file to tune (one command per line, `#` comments), then change any graphics setting,
-travel to another map, or restart. Delete the file to restore the defaults.
+travel to another map, or restart. A `#` in front of a line leaves that setting to the game (after a
+restart). Defaults added by a newer version are added to an existing file. Delete the file to restore
+the defaults.
 
 ## Install
 
