@@ -5,7 +5,7 @@ Pak mods for Silver Palace (global PC client), installed by hand: no mod loader 
 | Mod | What it does |
 |---|---|
 | [MoreLikeAAA](MoreLikeAAA/README.md) | A HUD that stays out of the way, more like RDR2: no floating objective markers, the interaction prompt in the bottom-right corner above the control hints, generic control hints hidden. Ride your horse into town NPCs and they are thrown and fall (ragdoll). Every bench, chair, stool and sofa can be sat on. |
-| [ClarityFix](ClarityFix/README.md) | Sharper image without editing Engine.ini: no depth-of-field blur on distant scenery, no chromatic aberration, no film grain. |
+| [ClarityFix](ClarityFix/README.md) | Sharper image without editing Engine.ini: no depth-of-field blur on distant scenery, no chromatic aberration, no film grain, DLSS Ray Reconstruction on (less flicker). |
 
 Each mod has a settings file in `<game>\SilverPalace\Saved`, created on first start.
 
