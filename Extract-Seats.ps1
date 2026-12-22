@@ -7,7 +7,8 @@
 # The map cells are in the game's "Maps" IoStore containers, each encrypted with its own key: the
 # community key list (https://github.com/formagGinoo/silverpalace-keys) is downloaded to
 # common\keys.json if missing. Containers are unpacked oldest first, patches over them, so each
-# cell is read as the game loads it; work files go to decompiled\ and are removed afterwards.
+# cell is read as the game loads it. Where to sit on each kind of seat is measured on its mesh, from
+# the containers of the game's props. Work files go to decompiled\ and are removed afterwards.
 # Needs retoc (cargo install --git https://github.com/trumank/retoc retoc_cli) and the Lua runner
 # in common\tools\luarun (cargo build --release there).
 param(
@@ -18,11 +19,12 @@ param(
 $ErrorActionPreference = "Stop"
 . "$PSScriptRoot\common\Tools.ps1"
 $Output = Join-Path $PSScriptRoot "MoreLikeAAA\src\MoreLikeAAA_SeatData.lua"
-$Tocs = @(Get-ChildItem "$GameDir\Saved\PersistentDownloadDir\Paks" -Recurse -Filter "*Maps*.utoc") + @(Get-ChildItem "$GameDir\Content\Paks" -Filter "*Maps*.utoc") |
+$Tocs = @("$GameDir\Saved\PersistentDownloadDir\Paks", "$GameDir\Content\Paks" | ForEach-Object { Get-ChildItem $_ -Recurse -Filter *.utoc }) |
+    Where-Object { $_.Name -match 'Maps|ArtResEnv|BaseExtern|BaseLogicRes' } |
     Sort-Object { if ($_.Name -match '_(\d+)_P\.utoc$') { [int]$Matches[1] } else { 0 } }, Name
-# The fingerprint: the map containers, and the extractor (a change to it makes the list again too).
+# The fingerprint: the containers, and the extractor (a change to it makes the list again too).
 $Extractor = Join-Path $PSScriptRoot "common\tools\seats\extract.lua"
-$Stamp = (@($Tocs | ForEach-Object { "$($_.Name) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) + (Get-FileHash $Extractor).Hash) -join "`n"
+$Stamp = (@($Tocs | ForEach-Object { "$($_.Name) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }) + (Get-FileHash "$PSScriptRoot\common\tools\seats\*.lua").Hash) -join "`n"
 $Sha = [Security.Cryptography.SHA256]::Create()
 $Fingerprint = ([BitConverter]::ToString($Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Stamp))) -replace "-").Substring(0, 16)
 if ($IfChanged -and (Test-Path $Output) -and (Select-String -Path $Output -Pattern "^-- Source: $Fingerprint$" -Quiet)) {
@@ -53,8 +55,9 @@ foreach ($k in $json.dynamicKeys) { $Keys[$k.guid.ToUpper()] = $k.key }
 # the GUID cleared, next to a link to (or a copy of) the data.
 $Work = Join-Path $PSScriptRoot "decompiled\.seats"
 $Cells = Join-Path $Work "cells"
+$Meshes = Join-Path $Work "meshes"
 if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }
-New-Item -ItemType Directory -Force $Cells | Out-Null
+New-Item -ItemType Directory -Force $Cells, $Meshes | Out-Null
 $SameDrive = (Split-Path -Qualifier $Work) -eq (Split-Path -Qualifier $GameDir)
 $skipped = 0
 foreach ($t in $Tocs) {
@@ -66,15 +69,23 @@ foreach ($t in $Tocs) {
     $data = $t.FullName -replace '\.utoc$', '.ucas'
     if ($SameDrive) { New-Item -ItemType HardLink -Path "$Work\c.ucas" -Target $data | Out-Null } else { Copy-Item $data "$Work\c.ucas" }
     $ErrorActionPreference = "Continue" # retoc fails on newer patches that only hold empty placeholders
-    & $Retoc -a $Keys[$guid] unpack "$Work\c.utoc" $Cells 2>&1 | Out-Null
-    if ($LASTEXITCODE) { $skipped++ }
+    if ($t.Name -match 'Maps') {
+        & $Retoc -a $Keys[$guid] unpack "$Work\c.utoc" $Cells 2>&1 | Out-Null
+        if ($LASTEXITCODE) { $skipped++ }
+    } else {
+        foreach ($line in & $Retoc -a $Keys[$guid] list --path "$Work\c.utoc" 2>$null) {
+            if ($line -match '(\S+)\s+ExportBundleData\s.*/(SM_\w*(Chair|Sofa|Bench|Stool|Ottoman)\w*\.uasset)\s*$') {
+                & $Retoc -a $Keys[$guid] get "$Work\c.utoc" $Matches[1] "$Meshes\$($Matches[2])" 2>&1 | Out-Null
+            }
+        }
+    }
     $ErrorActionPreference = "Stop"
     Remove-Item "$Work\c.utoc", "$Work\c.ucas"
     Get-ChildItem $Cells -Recurse -Filter *.ubulk | Remove-Item
 }
 $List = Join-Path $Work "cells.txt"
 Get-ChildItem $Cells -Recurse -Filter *.umap | ForEach-Object { $_.FullName } | Set-Content -Encoding ASCII $List
-Write-Host "$($Tocs.Count) map containers ($skipped without readable cells)"
-& $LuaRun $Extractor $List $Output $Fingerprint
+Write-Host "$($Tocs.Count) containers ($skipped without readable cells)"
+& $LuaRun $Extractor $List $Meshes $Output $Fingerprint
 if ($LASTEXITCODE) { throw "Seat extraction failed" }
 Remove-Item -Recurse -Force $Work

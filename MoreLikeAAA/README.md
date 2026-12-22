@@ -20,9 +20,10 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
   the walking crowd (those are not real characters: nothing to ragdoll), named characters you can
   talk to, companions or enemies.
 - **Sit anywhere**: every bench, chair, stool and sofa in the open world (about 9,500) can be sat
-  on, like the game's few sittable benches: walk up to one, "F | Sit", move to stand up. Long
-  benches and sofas have two or three places. Sitting on these does not heal your party (the
-  game's own benches still do).
+  on, like the game's few sittable benches: walk up to one, "F | Sit", move to stand up. The
+  menu (Escape) and photo mode (F6) open while seated, on the game's own benches too. Long benches
+  and sofas have two or three places. Sitting on these does not heal your party (the game's own
+  benches still do).
 
 ## Settings
 
@@ -76,8 +77,8 @@ places to sit and a chair entity that brings the sit prompt and animations). Tow
 found at runtime (the game draws them through FastGeo, invisible to scripts), so
 `MoreLikeAAA_SeatData.lua` lists every placed seat, extracted from the map files by
 `..\Extract-Seats.ps1` (the build reruns it whenever the map files changed). Within 20 m of the
-player `MoreLikeAAA_Seats` adds a claim for each, built like the game's own (places along the
-seat's front edge), hides the bench prop the chair entity brings, and skips the healing and the
+player `MoreLikeAAA_Seats` adds a claim for each, built like the game's own (places at the
+same distance and height from the seat as on the game's bench, measured on each seat's mesh), hides the bench prop the chair entity brings, and skips the healing and the
 sit report the game's chairs do; claims 60 m away are removed again.
 
 `MoreLikeAAA_Config` holds the settings, the debug logs (off) and the hook helper. Cost per frame: a few

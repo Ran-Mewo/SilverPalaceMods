@@ -9,7 +9,8 @@
 -- placed seat comes from the map files, extracted by Extract-Seats.ps1 into MoreLikeAAA_SeatData.
 -- Near the player this adds a claim for each, with the game's chair entity, hides the bench prop
 -- that entity brings (the real seat is already there) and leaves out what the game's chairs do
--- besides sitting: healing the party and reporting the sit.
+-- besides sitting: healing the party and reporting the sit. On any seat, the game's own too, the
+-- menu and photo mode open as usual, and photo mode keeps the character sitting.
 local Config = require("MoreLikeAAA_Config")
 local S = {}
 
@@ -22,6 +23,8 @@ local OFFICIAL = 150    -- cm: a placed seat this close to one of the game's own
 local REACH = 60        -- cm around a seat from which it can be sat on (any side: chairs stand at tables)
 local FIRST_ID = 2000000000 -- claim IDs from here on are this mod's (the game's are 9-digit)
 local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
+local PHOTO = "/Module/CommonSubModule/SubModule_Photo/ModuleSystem/s_CSM_P_PhotoSystem" -- (written as the game requires it)
+local SCREENS = {LK_Key_Escape = 11801, LK_Key_F6 = 12901} -- keys and the screens they open: menu, photo mode
 
 local system, map, template, grid, seats, meshes -- the claim system, the map and its seats (grid nil: none)
 local active, fresh = {}, {}                -- claim ID -> seat index while this mod's claim exists; those whose prop may still show
@@ -47,8 +50,8 @@ local function Drop(id)
   end
 end
 
--- The game's chairs heal the party once seated and report each sit; this mod's seats don't.
 local function Hook()
+  -- The game's chairs heal the party once seated and report each sit; this mod's seats don't.
   local B = require(CHAIR)
   local change, report = B.OnInteractingObjectStateChange, B.TrackDataReport_Interaction
   B.OnInteractingObjectStateChange = function(self, LastState, CurrentState)
@@ -56,7 +59,7 @@ local function Hook()
     if owner and Ours(owner.ID) then
       local State = owner.ParentSystem.ParentSubModule.SubModuleConfig.ClaimState
       if LastState == State.SittingDown and CurrentState == State.Seated then
-        return -- (all the game does here is heal)
+        return self:BindSeatedKey() -- (all else the game does here is heal)
       end
     end
     return change(self, LastState, CurrentState)
@@ -65,6 +68,45 @@ local function Hook()
     if not (self.Owner and Ours(self.Owner.ID)) then
       return report(self, ...)
     end
+  end
+
+  -- While seated the game listens only to the keys that stand up: open the menu and photo mode too.
+  -- (Its input system refuses keys its tables don't list for a state, so that check is off meanwhile.)
+  local bind, unbind = B.BindSeatedKey, B.UnbindSeatedKey
+  B.BindSeatedKey = function(self)
+    bind(self)
+    local Types, Screens = _SP.DataManager.DataEnumTypeConfig, _SP.SystemFunctionController
+    local Input = _SP.ModuleManager:GetSubModule("InputSystem").SubSystems.InputSystem
+    self.ScreenKeys = {}
+    Input.IsLuaLogicKeyAllowedAtState = function() return true end
+    for key, screen in pairs(SCREENS) do
+      table.insert(self.ScreenKeys, Input:BindLogicKeyClickEvent(Types.InputState.NPCInteractive, Types.InputLogicKey[key],
+        UE.ESPInputTriggerType.Pressed, self, function()
+          Log("open screen %d", screen)
+          Screens:ExecuteSystemJump(screen, Screens.Config.SwitchReason.UserOperation)
+        end))
+    end
+    Input.IsLuaLogicKeyAllowedAtState = nil -- (the class's own again)
+    Log("seated: screen keys bound as %s", table.concat(self.ScreenKeys, ", "))
+  end
+  B.UnbindSeatedKey = function(self)
+    unbind(self)
+    for _, handle in ipairs(self.ScreenKeys or {}) do
+      _SP.ModuleManager:GetSubModule("InputSystem"):UnBindLogicKeyEvent(handle)
+    end
+    self.ScreenKeys = nil
+  end
+
+  -- Photo mode normally swaps the team for standing stand-ins: seated, it keeps the real character,
+  -- as it does on a horse.
+  local P = require(PHOTO)
+  local check = P.CheckPhotoMode
+  P.CheckPhotoMode = function(self)
+    if self.CharacterInfoFacade:GetCharacterInteractionState() == UE.ECharacterInteractionState.SitChair then
+      self:QueuePhotoMode(self.PhotoModeEnum.InConnection)
+    end
+    check(self)
+    Log("photo mode %s", tostring(self.PhotoMode))
   end
 end
 

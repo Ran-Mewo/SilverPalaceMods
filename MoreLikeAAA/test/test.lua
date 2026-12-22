@@ -779,6 +779,8 @@ end
 ---------------------------------------------------------------------------------------------
 do
   local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
+  local PHOTO = "/Module/CommonSubModule/SubModule_Photo/ModuleSystem/s_CSM_P_PhotoSystem"
+  local Input, bound -- the input system and its bindings: handle -> {state, key, callback}
   local function Vec(x, y, z) return {x = x, y = y, z = z} end
   local function Rot(p, y, r) return {pitch = p, yaw = y, roll = r} end
   local function Arr(list) return {Num = function() return #list end, Get = function(_, i) return list[i] end} end
@@ -789,7 +791,16 @@ do
   }
   local here, system, calls = {X = 0, Y = 0, Z = 0}, nil, {}
   local function Start(config)
-    calls = {}
+    calls, bound = {}, {}
+    -- Like the game's: a key its tables don't list for the state gives handle 0 and no binding.
+    local InputClass = {IsLuaLogicKeyAllowedAtState = function(_, state, key) return state == 19 and key == 1 end}
+    InputClass.__index = InputClass
+    function InputClass:BindLogicKeyClickEvent(state, key, trigger, obj, callback)
+      if not self:IsLuaLogicKeyAllowedAtState(state, key) then return 0 end
+      bound[#bound + 1] = {state, key, callback}
+      return #bound
+    end
+    Input = setmetatable({}, InputClass)
     system = {
       ClaimRecords = {}, PendingList = {},
       RawClaimTable = {[900000634] = {ClaimType = 1, InteractingEntityID = 1408001, MapID = 3, SourceType = 1, Position = Vec(0, 0, 0)}},
@@ -802,21 +813,30 @@ do
           GetPlayerPawn = function() return {K2_GetActorLocation = function() return here end} end,
         },
         ESPLEInstancesState = {Active = 2, Unload = 4},
+        ESPInputTriggerType = {Pressed = 1}, ECharacterInteractionState = {SitChair = 7},
         UStaticMeshComponent = {StaticClass = function() return "UStaticMeshComponent" end},
         ECollisionEnabled = {NoCollision = 0},
       },
       _SP = {
         GetWorld = function() return {} end,
         LoadManager = Files(config), PathUtil = PathUtil,
-        ModuleManager = {CurrentModule = {GetSubModule = function(_, name)
+        SystemFunctionController = {Config = {SwitchReason = {UserOperation = 3}}, ExecuteSystemJump = function(_, id, why) calls[#calls + 1] = "open " .. id .. " " .. why end},
+        ModuleManager = {GetSubModule = function() return {SubSystems = {InputSystem = Input}, UnBindLogicKeyEvent = function(_, handle) bound[handle] = false end} end, CurrentModule = {GetSubModule = function(_, name)
           return name == "ClaimModule" and {SubSystems = {ClaimSystem = system}} or nil
         end}},
-        DataManager = {DataEnumTypeConfig = {EClaimType = {Chair = 1}}},
+        DataManager = {DataEnumTypeConfig = {EClaimType = {Chair = 1}, InputState = {NPCInteractive = 19}, InputLogicKey = {LK_Key_Escape = 62, LK_Key_F6 = 93}}},
         BaseType = {FVector = {new = function(_, x, y, z) return Vec(x, y, z) end}, FRotator = {new = function(_, p, y, r) return Rot(p, y, r) end}},
       },
     }
     package.loaded["MoreLikeAAA_SeatData"] = DATA
+    package.loaded[PHOTO] = {
+      PhotoModeEnum = {Normal = 1, InConnection = 2},
+      QueuePhotoMode = function(self, mode) self.PhotoMode = math.max(self.PhotoMode or 0, mode) end,
+      CheckPhotoMode = function(self) self:QueuePhotoMode(self.PhotoModeEnum.Normal) end,
+    }
     package.loaded[CHAIR] = {
+      BindSeatedKey = function(self) self:UnbindSeatedKey() calls[#calls + 1] = "move " .. self.Owner.ID end,
+      UnbindSeatedKey = function() end,
       OnInteractingObjectStateChange = function(self, last, now) calls[#calls + 1] = "state " .. self.Owner.ID .. " " .. last .. ">" .. now end,
       TrackDataReport_Interaction = function(self) calls[#calls + 1] = "report " .. self.Owner.ID end,
     }
@@ -858,12 +878,30 @@ do
   local State = {SittingDown = 1, Seated = 2}
   local function Owner(id) return {ID = id, ParentSystem = {ParentSubModule = {SubModuleConfig = {ClaimState = State}}}} end
   B.OnInteractingObjectStateChange({Owner = Owner(ID)}, 0, 1)
-  B.OnInteractingObjectStateChange({Owner = Owner(ID)}, 1, 2)
+  local sitter = setmetatable({Owner = Owner(ID)}, {__index = B})
+  B.OnInteractingObjectStateChange(sitter, 1, 2)
   B.OnInteractingObjectStateChange({Owner = Owner(900000634)}, 1, 2)
   B.TrackDataReport_Interaction({Owner = Owner(ID)})
   B.TrackDataReport_Interaction({Owner = Owner(900000634)})
   local told = table.concat(calls, ", ")
-  assert(told == "state " .. ID .. " 0>1, state 900000634 1>2, report 900000634", "chair behaviour: " .. told)
+  assert(told == "state " .. ID .. " 0>1, move " .. ID .. ", state 900000634 1>2, report 900000634", "chair behaviour: " .. told)
+  -- Seated: Escape opens the menu and F6 photo mode, on the seated input state only, until standing up.
+  calls = {}
+  assert(#bound == 2 and bound[1][1] == 19 and bound[2][1] == 19, "screen keys not bound while seated")
+  for _, b in ipairs({bound[1], bound[2]}) do
+    b[3](sitter)
+    assert(calls[#calls] == (b[2] == 62 and "open 11801 3" or b[2] == 93 and "open 12901 3"), "key " .. b[2] .. ": " .. tostring(calls[#calls]))
+  end
+  assert(not Input:IsLuaLogicKeyAllowedAtState(19, 62), "the input system's key check stayed off")
+  sitter:UnbindSeatedKey()
+  assert(bound[1] == false and bound[2] == false, "screen keys still bound after standing up")
+  -- Photo mode keeps the seated character; standing it is the game's choice.
+  local function Photo(state)
+    local p = setmetatable({CharacterInfoFacade = {GetCharacterInteractionState = function() return state end}}, {__index = package.loaded[PHOTO]})
+    p:CheckPhotoMode()
+    return p.PhotoMode
+  end
+  assert(Photo(7) == 2 and Photo(0) == 1, "photo mode")
   -- 100 m away: the claim is handed back to the claim system to remove.
   here.X = 11000
   Seats.Tick(1)
