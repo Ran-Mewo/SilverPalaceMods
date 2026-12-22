@@ -52,10 +52,56 @@ local function Load()
   return Commands(ok and text or DEFAULTS)
 end
 
+-- Debug log, off by default: set LOGGING to true and rebuild (build.ps1 -Install). Each time the
+-- commands are applied, %TEMP%\ClarityFix.txt is rewritten whole with every value before and after,
+-- and whether Ray Reconstruction runs.
+local LOGGING = false
+local WATCH = {"r.NGX.DLSS.Enable", "r.NGX.DLSS.BuiltInDenoiserOverride", "r.NGX.DLSSRR.Preset", "r.ScreenPercentage", "r.AntiAliasingMethod",
+  "r.RayTracing.EnableInGame", "r.Lumen.HardwareRayTracing", "r.Lumen.HardwareRayTracing.LightingMode", "r.Lumen.Reflections.HardwareRayTracing",
+  "r.Lumen.Reflections.MaxRoughnessToTrace", "r.Lumen.Reflections.MaxRayIntensity", "r.Lumen.ScreenProbeGather.MaxRayIntensity",
+  "r.Lumen.ScreenProbeGather.DownsampleFactor", "r.Lumen.ScreenProbeGather.Temporal", "r.Lumen.ReSTIRGather", "r.MegaLights.EnableForProject", "r.MegaLights.Allowed",
+  "r.Shadow.Denoiser", "r.BloomQuality"}
+
+local function Value(call, ...)
+  local ok, value = pcall(call, ...)
+  return ok and tostring(value) or "?"
+end
+
+local function CVar(name)
+  return Value(function() return UE.USPFunctionLibrary.GetCVar_CPP(name) end)
+end
+
+local function WriteLog(lines)
+  pcall(function()
+    for _, name in ipairs({"IsDLSSRRSupported", "QueryDLSSRRSupport", "IsDLSSRREnabled", "IsDLSSEnabled"}) do
+      lines[#lines + 1] = name .. " = " .. Value(function() return UE.UDLSSLibrary[name]() end)
+    end
+    for _, name in ipairs(WATCH) do
+      lines[#lines + 1] = name .. " = " .. CVar(name)
+    end
+    local ok, temp = pcall(os.getenv, "TEMP")
+    if not (ok and temp) then -- (the game's Lua may lack os.getenv: the Windows default)
+      temp = UE.UKismetSystemLibrary.GetPlatformUserDir():gsub("\\", "/"):match("^(%a:/Users/[^/]+)/") .. "/AppData/Local/Temp"
+    end
+    local f = io.open(temp .. "/ClarityFix.txt", "wb")
+    f:write(table.concat(lines, "\r\n"), "\r\n")
+    f:close()
+  end)
+end
+
 -- Runs after the game's function and can never break it; the game's results pass through.
 local function Apply(self, ...)
+  local lines = LOGGING and {}
   for _, cmd in ipairs(Load()) do
+    local name = cmd:match("^%S+")
+    local before = lines and CVar(name)
     pcall(self.ProcessCVarCommand, self, cmd)
+    if lines then
+      lines[#lines + 1] = cmd .. ": " .. before .. " -> " .. CVar(name)
+    end
+  end
+  if lines then
+    WriteLog(lines)
   end
   return ...
 end
