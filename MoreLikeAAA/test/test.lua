@@ -950,6 +950,8 @@ do
       return o
     end
     Mover(pawn)
+    local exit = {GetName = function() return "SitExit" end}
+    pawn.GetCurrentMontage = function() return pawn.montage end
     local frame -- what runs every frame
     _SP.LuaCoreTicker = {RegisterLuaCoreTick_FastTick = function(_, _, f) frame = f return 7 end, UnRegisterLuaCoreTick_FastTick = function(_, h) assert(h == 7) frame = nil end}
     pawn.CapsuleComponent = {GetScaledCapsuleHalfHeight = function() return 90 end}
@@ -992,7 +994,14 @@ do
     assert(pawn.on == hull, "thrown off the seat by another seat")
     seat:OnInteractingObjectStateChange(2, 3)
     assert(pawn.on == hull and frame, "let go before standing")
+    pawn.montage = exit
     seat:OnInteractingObjectStateChange(3, 0)
+    tramAt.Y = 1200
+    pawn.at = {X = 0, Y = 0, Z = 0}
+    frame()
+    assert(pawn.on == hull and pawn.at.Y == 1200 + 271, "let go while still standing up")
+    pawn.montage = nil
+    frame()
     assert(not pawn.on and not frame, "still attached after standing up")
     -- Getting out removes the claims, and nothing holds on to the character.
     seat:OnInteractingObjectStateChange(0, 1)

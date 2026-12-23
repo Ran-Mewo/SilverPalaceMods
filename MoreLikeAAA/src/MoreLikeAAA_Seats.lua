@@ -37,6 +37,7 @@ local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose pro
 local aboard, body = {}, nil                -- claim ID -> its chair's place on the tram you are in; the tram's body
 local lastID = FIRST_ID + 100000000         -- of a tram chair's claim: new ones each time you get in
 local rider, place, holding                 -- the character sitting in a tram, where on it, and the tick that holds them there
+local leaving                               -- the animation of them standing up, once the chair is done with them
 local coming = {}                           -- claims to be added, one a frame (the game makes an actor for each)
 local nextLook, hooked, pause = 0, false, 0
 
@@ -69,10 +70,14 @@ end
 
 -- The game moves a character who sits down or stands up to where the seat was in the world, and the
 -- tram drives on: each frame until that is over, they are put back in their place on it.
+local StandUp
 local function Hold(on)
   local ticker = _SP.LuaCoreTicker
   if on and not holding then
     holding = ticker:RegisterLuaCoreTick_FastTick(S, function()
+      if leaving and rider:GetCurrentMontage() ~= leaving then
+        return StandUp()
+      end
       rider:K2_GetRootComponent():K2_SetRelativeLocationAndRotation(place, UE.FRotator(0, 0, 0), false, UE.FHitResult(), true)
     end)
   elseif holding and not on then
@@ -81,17 +86,18 @@ local function Hold(on)
   end
 end
 
-local function StandUp()
+function StandUp()
   Hold(false)
   local keep = UE.EDetachmentRule.KeepWorld
   rider:K2_DetachFromActor(keep, keep, keep)
-  rider = nil
+  rider, leaving = nil, nil
   Log("stood up in the tram")
 end
 
 -- Sitting in a tram, the character is part of it: it drives on meanwhile.
 local function SitDown(id)
   local chair = aboard[id]
+  leaving = nil
   rider = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0)
   place = UE.FVector(chair.X + STAND.x, chair.Y + STAND.y, chair.Z + STAND.z + rider.CapsuleComponent:GetScaledCapsuleHalfHeight())
   local keep = UE.EAttachmentRule.KeepWorld
@@ -121,7 +127,11 @@ local function Hook()
         change(self, LastState, CurrentState)
         return SitDown(owner.ID)
       elseif rider and LastState == State.StandingUp then -- (a seat just added starts as Standed too)
-        StandUp()
+        leaving = rider:GetCurrentMontage() -- (goes on for 1.6 s more, in which the tram wouldn't carry them)
+        Log("the chair is done, still playing: %s", leaving and leaving:GetName() or "nothing")
+        if not leaving then
+          StandUp()
+        end
       end
     end
     return change(self, LastState, CurrentState)
@@ -195,7 +205,7 @@ local function Setup()
     end
   end
   Hold(false)
-  system, map, grid, active, fresh, coming, aboard, rider = sys, level, nil, {}, {}, {}, {}, nil
+  system, map, grid, active, fresh, coming, aboard, rider, leaving = sys, level, nil, {}, {}, {}, {}, nil, nil
   if not sys then
     return false
   end
