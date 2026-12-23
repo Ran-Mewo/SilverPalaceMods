@@ -36,7 +36,7 @@ local active, fresh = {}, {}                -- claim ID -> seat index while this
 local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
 local aboard, body = {}, nil                -- claim ID -> its chair's place on the tram you are in; the tram's body
 local lastID = FIRST_ID + 100000000         -- of a tram chair's claim: new ones each time you get in
-local rider                                 -- the character sitting in a tram
+local rider, place, holding                 -- the character sitting in a tram, where on it, and the tick that holds them there
 local coming = {}                           -- claims to be added, one a frame (the game makes an actor for each)
 local nextLook, hooked, pause = 0, false, 0
 
@@ -67,7 +67,22 @@ local function Place(id, data)
   data.Rotation.yaw = at.Rotation:ToRotator().Yaw
 end
 
+-- The game moves a character who sits down or stands up to where the seat was in the world, and the
+-- tram drives on: each frame until that is over, they are put back in their place on it.
+local function Hold(on)
+  local ticker = _SP.LuaCoreTicker
+  if on and not holding then
+    holding = ticker:RegisterLuaCoreTick_FastTick(S, function()
+      rider:K2_GetRootComponent():K2_SetRelativeLocationAndRotation(place, UE.FRotator(0, 0, 0), false, UE.FHitResult(), true)
+    end)
+  elseif holding and not on then
+    ticker:UnRegisterLuaCoreTick_FastTick(holding)
+    holding = nil
+  end
+end
+
 local function StandUp()
+  Hold(false)
   local keep = UE.EDetachmentRule.KeepWorld
   rider:K2_DetachFromActor(keep, keep, keep)
   rider = nil
@@ -76,13 +91,12 @@ end
 
 -- Sitting in a tram, the character is part of it: it drives on meanwhile.
 local function SitDown(id)
-  local pawn, place = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0), aboard[id]
-  local up = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
-  rider = pawn
+  local chair = aboard[id]
+  rider = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0)
+  place = UE.FVector(chair.X + STAND.x, chair.Y + STAND.y, chair.Z + STAND.z + rider.CapsuleComponent:GetScaledCapsuleHalfHeight())
   local keep = UE.EAttachmentRule.KeepWorld
-  local on = pawn:K2_AttachToComponent(body, "None", keep, keep, keep, false)
-  pawn:K2_SetActorRelativeLocation(UE.FVector(place.X + STAND.x, place.Y + STAND.y, place.Z + STAND.z + up), false, UE.FHitResult(), true)
-  pawn:K2_SetActorRelativeRotation(UE.FRotator(0, 0, 0), false, UE.FHitResult(), true)
+  local on = rider:K2_AttachToComponent(body, "None", keep, keep, keep, false)
+  Hold(true)
   Log("sat down in the tram: %s", tostring(on))
 end
 
@@ -94,6 +108,11 @@ local function Hook()
     local owner = self.Owner
     if owner and Ours(owner.ID) then
       local State = owner.ParentSystem.ParentSubModule.SubModuleConfig.ClaimState
+      if rider and LastState == State.SittingDown then
+        Hold(false)
+      elseif rider and CurrentState == State.StandingUp then
+        Hold(true)
+      end
       if LastState == State.SittingDown and CurrentState == State.Seated then
         return self:BindSeatedKey() -- (all else the game does here is heal)
       end
@@ -175,6 +194,7 @@ local function Setup()
       Drop(id)
     end
   end
+  Hold(false)
   system, map, grid, active, fresh, coming, aboard, rider = sys, level, nil, {}, {}, {}, {}, nil
   if not sys then
     return false
@@ -353,6 +373,9 @@ function S.Aboard(hull, places)
 end
 
 function S.Ashore()
+  if rider then
+    StandUp()
+  end
   for id in pairs(aboard) do
     aboard[id], fresh[id] = nil, nil
     Drop(id)

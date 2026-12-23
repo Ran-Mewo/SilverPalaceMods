@@ -946,10 +946,12 @@ do
       o.K2_AttachToComponent = function(_, to) o.on = to return true end
       o.K2_DetachFromActor = function() o.on = nil end
       o.K2_SetActorRelativeLocation = function(_, p) o.place = p o.at = hull.K2_GetComponentToWorld():TransformPositionNoScale(p) end
-      o.K2_SetActorRelativeRotation = function() end
+      o.K2_GetRootComponent = function() return {K2_SetRelativeLocationAndRotation = function(_, p) o:K2_SetActorRelativeLocation(p) end} end
       return o
     end
     Mover(pawn)
+    local frame -- what runs every frame
+    _SP.LuaCoreTicker = {RegisterLuaCoreTick_FastTick = function(_, _, f) frame = f return 7 end, UnRegisterLuaCoreTick_FastTick = function(_, h) assert(h == 7) frame = nil end}
     pawn.CapsuleComponent = {GetScaledCapsuleHalfHeight = function() return 90 end}
     pawn.K2_GetActorLocation = function() return pawn.at end
     UE.UGameplayStatics.GetPlayerPawn = function() return pawn end
@@ -961,7 +963,8 @@ do
       and chair.ClaimData.Rotation.yaw == 90 and chair.ClaimData.SlotCount == 1, "no claim on the tram's chair")
     UE.EComponentMobility = {Movable = 2}
     local root = {mobility = 0, SetMobility = function(r, m) r.mobility = m end}
-    local prop = Mover({K2_GetComponentsByClass = function() return Arr({}) end, K2_GetRootComponent = function() return root end})
+    local prop = Mover({K2_GetComponentsByClass = function() return Arr({}) end})
+    prop.K2_GetRootComponent = function() return root end
     local attach = prop.K2_AttachToComponent
     prop.K2_AttachToComponent = function(o, to) return root.mobility == 2 and attach(o, to) end -- a static one stays behind
     chair.Instance = {InteractingObjectHandle = {GetInteractingObjectActor = function() return prop end}}
@@ -974,17 +977,27 @@ do
     local seat = setmetatable({Owner = owner}, {__index = B})
     seat:OnInteractingObjectStateChange(0, 1)
     assert(chair.ClaimData.Position.y == 700, "sat down where the tram was")
+    frame()
+    tramAt.Y = 900 -- the game puts the character where the seat was
+    pawn.at = {X = 0, Y = 0, Z = 0}
+    frame()
+    assert(pawn.at.Y == 900 + 271, "left behind while sitting down")
+    seat.BindSeatedKey = function() end
+    seat:OnInteractingObjectStateChange(1, 2)
+    assert(not frame, "still busy during the ride")
     assert(pawn.on == hull and pawn.place.X == 271 and pawn.place.Y == -100 and pawn.place.Z == 74 + 0.5 + 90, "not on the seat")
     -- Seats added along the way start as Standed: that isn't you standing up.
     local street = {ID = ID, InstanceData = {}, ParentSystem = owner.ParentSystem}
     setmetatable({Owner = street}, {__index = B}):OnInteractingObjectStateChange(-1, 0)
     assert(pawn.on == hull, "thrown off the seat by another seat")
     seat:OnInteractingObjectStateChange(2, 3)
-    assert(pawn.on == hull, "let go before standing")
+    assert(pawn.on == hull and frame, "let go before standing")
     seat:OnInteractingObjectStateChange(3, 0)
-    assert(not pawn.on, "still attached after standing up")
-    -- Getting out removes the claims.
+    assert(not pawn.on and not frame, "still attached after standing up")
+    -- Getting out removes the claims, and nothing holds on to the character.
+    seat:OnInteractingObjectStateChange(0, 1)
     Seats.Ashore()
+    assert(not pawn.on and not frame, "dragged along after getting out")
     assert(chair.InstanceState == 4 and system.ClaimRecords[id + 1].InstanceState == 4, "still on board after getting out")
     UE.UGameplayStatics.GetPlayerPawn = function() return {K2_GetActorLocation = function() return here end} end
   end
