@@ -959,7 +959,11 @@ do
     local chair = system.ClaimRecords[id]
     assert(chair and system.ClaimRecords[id + 1] and chair.ClaimData.Position.x == 200 and chair.ClaimData.Position.y == 200
       and chair.ClaimData.Rotation.yaw == 90 and chair.ClaimData.SlotCount == 1, "no claim on the tram's chair")
-    local prop = Mover({K2_GetComponentsByClass = function() return Arr({}) end})
+    UE.EComponentMobility = {Movable = 2}
+    local root = {mobility = 0, SetMobility = function(r, m) r.mobility = m end}
+    local prop = Mover({K2_GetComponentsByClass = function() return Arr({}) end, K2_GetRootComponent = function() return root end})
+    local attach = prop.K2_AttachToComponent
+    prop.K2_AttachToComponent = function(o, to) return root.mobility == 2 and attach(o, to) end -- a static one stays behind
     chair.Instance = {InteractingObjectHandle = {GetInteractingObjectActor = function() return prop end}}
     Seats.Tick(0.016)
     assert(prop.on == hull and prop.place.X == 200, "the chair's interaction doesn't ride along")
@@ -971,11 +975,14 @@ do
     seat:OnInteractingObjectStateChange(0, 1)
     assert(chair.ClaimData.Position.y == 700, "sat down where the tram was")
     assert(pawn.on == hull and pawn.place.X == 271 and pawn.place.Y == -100 and pawn.place.Z == 74 + 0.5 + 90, "not on the seat")
-    assert(Seats.Riding(), "not known to be seated")
+    -- Seats added along the way start as Standed: that isn't you standing up.
+    local street = {ID = ID, InstanceData = {}, ParentSystem = owner.ParentSystem}
+    setmetatable({Owner = street}, {__index = B}):OnInteractingObjectStateChange(-1, 0)
+    assert(pawn.on == hull, "thrown off the seat by another seat")
     seat:OnInteractingObjectStateChange(2, 3)
     assert(pawn.on == hull, "let go before standing")
     seat:OnInteractingObjectStateChange(3, 0)
-    assert(not pawn.on and not Seats.Riding(), "still attached after standing up")
+    assert(not pawn.on, "still attached after standing up")
     -- Getting out removes the claims.
     Seats.Ashore()
     assert(chair.InstanceState == 4 and system.ClaimRecords[id + 1].InstanceState == 4, "still on board after getting out")
@@ -1078,7 +1085,7 @@ do
 
   -- The interior: a chair on each mount, sittable while on board.
   local function V(x, y, z) return {X = x, Y = y, Z = z} end
-  local tram, told, raise, riding
+  local tram, told, raise
   local function Interior(config)
     told, raise = {}, {}
     tram = {CanOpenTheDoor = false, chairs = {}, IsValid = function() return true end, K2_GetActorLocation = function() return V(1000, 0, 0) end}
@@ -1106,7 +1113,6 @@ do
     package.loaded["MoreLikeAAA_Seats"] = {
       Aboard = function(hull, places) told[#told + 1] = (hull == tram.BodyMesh and "aboard " or "? ") .. #places end,
       Ashore = function() told[#told + 1] = "ashore" end,
-      Riding = function() return riding end,
     }
     return require("MoreLikeAAA_Trams")
   end
@@ -1117,10 +1123,6 @@ do
   assert(first.X == -72 and first.Y == -100 and third.Y == 100 and first.Z == 74, "chairs in the wall")
   assert(not raise[77], "listening for arrivals although the doors are off")
   raise[78](101)
-  riding = true -- the game says "got out" of someone seated: they keep their seat
-  raise[78](100)
-  assert(#told == 2, "thrown off the seat")
-  riding = false
   raise[78](100)
   assert(table.concat(told, ", ") == "ashore, aboard 4, ashore", "getting in and out: " .. table.concat(told, ", "))
   Trams = Interior("TramDoors 0\nTramSeats 0")

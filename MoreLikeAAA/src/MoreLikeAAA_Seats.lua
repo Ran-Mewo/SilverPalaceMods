@@ -101,7 +101,7 @@ local function Hook()
         Place(owner.ID, owner.InstanceData)
         change(self, LastState, CurrentState)
         return SitDown(owner.ID)
-      elseif rider and CurrentState == State.Standed then
+      elseif rider and LastState == State.StandingUp then -- (a seat just added starts as Standed too)
         StandUp()
       end
     end
@@ -280,7 +280,9 @@ local function Hide(id)
     end
     if aboard[id] then -- it rides along
       local snap = UE.EAttachmentRule.SnapToTarget
-      actor:K2_AttachToComponent(body, "None", snap, snap, UE.EAttachmentRule.KeepWorld, false)
+      actor:K2_GetRootComponent():SetMobility(UE.EComponentMobility.Movable) -- (the game's bench is static)
+      local on = actor:K2_AttachToComponent(body, "None", snap, snap, UE.EAttachmentRule.KeepWorld, false)
+      Log("chair %d rides along: %s", id, tostring(on))
       actor:K2_SetActorRelativeLocation(aboard[id], false, UE.FHitResult(), true)
     end
     hidden[handle] = true
@@ -335,11 +337,6 @@ local function Look(here)
   if added + dropped > 0 then
     Log("at (%.0f %.0f): %d seats added, %d removed", here.X, here.Y, added, dropped)
   end
-end
-
--- Sitting in a tram?
-function S.Riding()
-  return rider ~= nil
 end
 
 -- In a tram: its chairs (their places on its body) can be sat on until you get out.

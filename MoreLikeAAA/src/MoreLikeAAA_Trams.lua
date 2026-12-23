@@ -170,10 +170,7 @@ local function Furnish()
 end
 
 local function Boarded(entered)
-  Log("got %s%s", entered and "in" or "out", Seats.Riding() and ", while seated: ignored" or "")
-  if Seats.Riding() then
-    return -- the game loses track of a seated character, who can't get out
-  end
+  Log("got %s", entered and "in" or "out")
   Seats.Ashore()
   if not entered then
     return
