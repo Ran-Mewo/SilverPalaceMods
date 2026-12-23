@@ -1,9 +1,14 @@
--- Finds every seat placed in the game's World Partition map cells and writes them as a Lua module.
+-- Finds every seat placed in the game's open world and writes them as a Lua module.
 --   luarun extract.lua <list of .umap paths> <folder of seat mesh packages> <output .lua> [source fingerprint]
--- Cells are UE 5.4 zen packages; their static meshes live in a FastGeoContainer export as a
--- packed stream: per component a transform (twice: local and world), local and world bounds, a
--- tagged collision block, its name ("Static_<mesh>_<n>", "Duplicated_..." or "Instance_..."),
--- its cell actor's name and, for instanced ones, a count and that many 4x4 double matrices.
+-- The list holds the World Partition map cells and the levels placed in them, oldest version first
+-- (the last one of a package counts). They are UE 5.4 zen packages; a seat is in one of these:
+--  * a FastGeoContainer export, a packed stream: per component a transform (twice: local and world),
+--    bounds, a tagged collision block, its name ("Static_<mesh>_<n>", "Duplicated_..." or
+--    "Instance_..."), its cell actor's name and, for instanced ones, a count and that many 4x4
+--    double matrices;
+--  * an ordinary StaticMeshComponent export: tagged properties;
+--  * a level of its own (building interiors, loaded when the player comes near), placed by a
+--    LevelInstance export: its seats, where that puts them.
 local list, meshDir, output, source = arg[1], arg[2], arg[3], arg[4] or "-"
 local Shape = dofile(arg[0]:gsub("[^/\\]*$", "") .. "shape.lua")
 
@@ -21,7 +26,7 @@ local AHEAD, SEAT = 14, 47.5
 
 local function U32(d, o) return (string.unpack("<I4", d, o)) end
 
--- A zen name batch at offset o (1-based): names, and where it ends.
+-- A zen name batch at offset o (1-based): names (from 0), and where it ends.
 local function Names(d, o)
   local n = U32(d, o)
   if n == 0 then return {}, o + 4 end
@@ -43,22 +48,66 @@ local function Names(d, o)
   return names, s
 end
 
--- The package's name and its FastGeoContainer exports' bytes.
+-- A package: its name, names, and exports {name, first byte, last byte, outer export's index}.
 local function Package(d)
   local versioned, headerSize, nameIndex = string.unpack("<I4I4I4", d, 1)
   local exportOff, bundleOff = string.unpack("<i4i4", d, 33)
   local o = 53
   if versioned ~= 0 then o = 73 + 20 * U32(d, 69) end
   local names = Names(d, o)
-  local containers = {}
+  local exports = {}
   for e = exportOff + 1, bundleOff - 72 + 1, 72 do
-    local off, size, ni, nn = string.unpack("<I8I8I4I4", d, e)
-    local name = names[ni] or ""
-    if name:find("^FastGeoContainer") then
-      containers[#containers + 1] = d:sub(headerSize + off + 1, headerSize + off + size)
-    end
+    local off, size, name = string.unpack("<I8I8I4", d, e)
+    exports[#exports + 1] = {name = names[name] or "", from = headerSize + off + 1, to = headerSize + off + size}
   end
-  return names[nameIndex] or "", containers
+  return {data = d, name = names[nameIndex] or "", names = names, exports = exports}
+end
+
+-- An export's tagged properties: name -> where its value is. (A tag: name, type as a tree of
+-- names with child counts, value size, flags, and by those flags an array index and a GUID.)
+local function Properties(p, export)
+  local d, at, values = p.data, export.from + 1, {}
+  while at + 25 <= export.to do
+    local name = p.names[U32(d, at)]
+    if not name or name == "None" then break end
+    at = at + 8
+    local types = 1
+    while types > 0 do
+      types = types - 1 + string.unpack("<i4", d, at + 8)
+      at = at + 12
+    end
+    local size, flags = string.unpack("<i4B", d, at)
+    at = at + 5 + (flags & 1 ~= 0 and 4 or 0) + (flags & 2 ~= 0 and 16 or 0)
+    values[name] = values[name] or at
+    at = at + size
+  end
+  return values
+end
+
+-- The asset an object property names, for one from another package: that package's name.
+local function Imported(p, at)
+  local d = p.data
+  local index = string.unpack("<i4", d, at)
+  if index >= 0 then return "" end
+  if not p.imports then
+    local list, numbers = Names(d, string.unpack("<i4", d, 49) + 1)
+    for i in pairs(list) do
+      local number = string.unpack("<i4", d, numbers + 4 * i)
+      if number > 0 then list[i] = list[i] .. "_" .. number - 1 end
+    end
+    p.imports = list
+  end
+  local import = string.unpack("<I8", d, string.unpack("<i4", d, 29) + 1 - 8 * (index + 1))
+  return p.imports[(import >> 32) & 0x3fffffff] or ""
+end
+
+-- Where a component's properties put it: x, y, z, yaw, scale.
+local function Placement(d, values)
+  local x, y, z, yaw, scale = 0, 0, 0, 0, 1
+  if values.RelativeLocation then x, y, z = string.unpack("<ddd", d, values.RelativeLocation) end
+  if values.RelativeRotation then yaw = select(2, string.unpack("<ddd", d, values.RelativeRotation)) end
+  if values.RelativeScale3D then scale = string.unpack("<d", d, values.RelativeScale3D) end
+  return x, y, z, yaw, scale
 end
 
 -- The component transform (the first transform stored twice) in d between a and b:
@@ -83,72 +132,119 @@ end
 
 local function Yaw(q) return math.deg(math.atan(2 * (q[4] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] ^ 2 + q[3] ^ 2))) end
 
-local seats, seen = {}, {}
-local function Add(map, mesh, x, y, z, yaw, scale)
-  local key = string.format("%s %s %d %d %d", map, mesh, math.floor(x / 10 + 0.5), math.floor(y / 10 + 0.5), math.floor(z / 10 + 0.5))
-  if not seen[key] then
-    seen[key] = true
-    seats[map] = seats[map] or {}
-    table.insert(seats[map], {mesh, x, y, z, (yaw + 180) % 360 - 180, scale})
-  end
-end
-
 local PREFIXES = {"Static_", "Duplicated_", "Instance_"}
-local files = 0
-for path in io.lines(list) do
-  local f = assert(io.open(path, "rb"))
-  local d = f:read("a")
-  f:close()
-  files = files + 1
-  local package, containers = Package(d)
-  local map = package:match("/Maps/.-([^/]+)/_Generated_/") or package:match("([^/]+)$")
-  for _, c in ipairs(containers) do
-    -- Every component name, in stream order.
-    local found = {}
-    for _, prefix in ipairs(PREFIXES) do
-      local from = 1
-      while true do
-        local s = c:find(prefix .. "SM_", from, true)
-        if not s then break end
-        local e = c:find("\0", s, true)
-        local name = e and c:sub(s, e - 1)
-        if name and s > 4 and string.unpack("<i4", c, s - 4) == #name + 1 and name:match("^[%w_]+$") then
-          found[#found + 1] = {s - 4, e + 1, prefix, name:sub(#prefix + 1):match("^(.-)_%d+$")}
-        end
-        from = s + 1
+
+-- The seats of a FastGeoContainer's bytes: add(mesh, x, y, z, yaw, scale) for each.
+local function PackedSeats(c, add)
+  -- Every component name, in stream order.
+  local found = {}
+  for _, prefix in ipairs(PREFIXES) do
+    local from = 1
+    while true do
+      local s = c:find(prefix .. "SM_", from, true)
+      if not s then break end
+      local e = c:find("\0", s, true)
+      local name = e and c:sub(s, e - 1)
+      if name and s > 4 and string.unpack("<i4", c, s - 4) == #name + 1 and name:match("^[%w_]+$") then
+        found[#found + 1] = {s - 4, e + 1, prefix, name:sub(#prefix + 1):match("^(.-)_%d+$")}
       end
+      from = s + 1
     end
-    table.sort(found, function(a, b) return a[1] < b[1] end)
-    local recordStart = 1
-    for _, n in ipairs(found) do
-      local start, after, prefix, mesh = n[1], n[2], n[3], n[4]
-      if mesh and IsSeat(mesh) then
-        local t = Component(c, recordStart, start)
-        if t then
-          if prefix ~= "Instance_" then
-            Add(map, mesh, t[5], t[6], t[7], Yaw(t), t[8])
-          else
-            -- Instances: a count, then 4x4 double matrices (rows: axes, then position).
-            for k = after, math.min(after + 600, #c - 136) do
-              local count = string.unpack("<i4", c, k)
-              if count > 0 and count < 5000 and k + 4 + 128 * count <= #c + 1 then
-                local m = {string.unpack("<dddddddddddddddd", c, k + 4)}
-                if m[16] == 1 and m[4] == 0 and m[8] == 0 and m[12] == 0 then
-                  for j = 0, count - 1 do
-                    m = {string.unpack("<dddddddddddddddd", c, k + 4 + 128 * j)}
-                    local s = math.sqrt(m[1] ^ 2 + m[2] ^ 2 + m[3] ^ 2)
-                    local x, y, z = Rotate(t, m[13] * t[8], m[14] * t[9], m[15] * t[10])
-                    Add(map, mesh, x + t[5], y + t[6], z + t[7], Yaw(t) + math.deg(math.atan(m[2], m[1])), s * t[8])
-                  end
-                  break
-                end
-              end
+  end
+  table.sort(found, function(a, b) return a[1] < b[1] end)
+  local recordStart = 1
+  for _, n in ipairs(found) do
+    local start, after, prefix, mesh = n[1], n[2], n[3], n[4]
+    local t = mesh and IsSeat(mesh) and Component(c, recordStart, start)
+    if t and prefix ~= "Instance_" then
+      add(mesh, t[5], t[6], t[7], Yaw(t), t[8])
+    elseif t then
+      -- Instances: a count, then 4x4 double matrices (rows: axes, then position).
+      for k = after, math.min(after + 600, #c - 136) do
+        local count = string.unpack("<i4", c, k)
+        if count > 0 and count < 5000 and k + 4 + 128 * count <= #c + 1 then
+          local m = {string.unpack("<dddddddddddddddd", c, k + 4)}
+          if m[16] == 1 and m[4] == 0 and m[8] == 0 and m[12] == 0 then
+            for j = 0, count - 1 do
+              m = {string.unpack("<dddddddddddddddd", c, k + 4 + 128 * j)}
+              local s = math.sqrt(m[1] ^ 2 + m[2] ^ 2 + m[3] ^ 2)
+              local x, y, z = Rotate(t, m[13] * t[8], m[14] * t[9], m[15] * t[10])
+              add(mesh, x + t[5], y + t[6], z + t[7], Yaw(t) + math.deg(math.atan(m[2], m[1])), s * t[8])
             end
+            break
           end
         end
       end
-      recordStart = after
     end
+    recordStart = after
+  end
+end
+
+-- The newest version of every package in the list.
+local paths, order = {}, {}
+for path in io.lines(list) do
+  local f = assert(io.open(path, "rb"))
+  local size, name = string.unpack("<I4I4", f:read(12), 5) -- header size, index of its name
+  f:seek("set", 0)
+  local d = f:read(size)
+  f:close()
+  local versioned = U32(d, 1)
+  local package = Names(d, versioned ~= 0 and 73 + 20 * U32(d, 69) or 53)[name]
+  if not paths[package] then order[#order + 1] = package end
+  paths[package] = path
+end
+
+-- The seats of a package: add(mesh, x, y, z, yaw, scale) for each, those of levels in it included.
+local function Seats(package, add)
+  local f = assert(io.open(paths[package], "rb"))
+  local d = f:read("a")
+  f:close()
+  local levels = d:find("CookedWorldAsset", 1, true)
+  if not (levels or d:find("Chair", 1, true) or d:find("Sofa", 1, true) or d:find("Bench", 1, true) or d:find("Stool", 1, true) or d:find("Ottoman", 1, true)) then
+    return
+  end
+  local p = Package(d)
+  for _, export in ipairs(p.exports) do
+    if export.name == "FastGeoContainer" or export.name:find("^FastGeoContainer_") then
+      PackedSeats(d:sub(export.from, export.to), add)
+    elseif export.name:find("^StaticMeshComponent") then
+      local values = Properties(p, export)
+      local mesh = values.StaticMesh and Imported(p, values.StaticMesh):match("[^/]+$")
+      if mesh and IsSeat(mesh) then
+        add(mesh, Placement(d, values))
+      end
+    elseif levels and export.name:find("^LevelInstance") then
+      local values = Properties(p, export)
+      local level = values.CookedWorldAsset and p.names[U32(d, values.CookedWorldAsset)]
+      if paths[level] then
+        local root = p.exports[string.unpack("<i4", d, values.RootComponent)]
+        local lx, ly, lz, lyaw, lscale = Placement(d, Properties(p, root))
+        local cos, sin = math.cos(math.rad(lyaw)) * lscale, math.sin(math.rad(lyaw)) * lscale
+        Seats(level, function(mesh, x, y, z, yaw, scale)
+          add(mesh, lx + x * cos - y * sin, ly + x * sin + y * cos, lz + z * lscale, yaw + lyaw, scale * lscale)
+        end)
+      elseif level then
+        print("level not found: " .. level)
+      end
+    end
+  end
+end
+
+-- The open world: a map with cells. Its own package holds what is always there.
+local seats, seen, cells = {}, {}, 0
+for _, package in ipairs(order) do
+  local world = package:match("^(/Game/Maps/.*)/_Generated_/") or package:match("^/Game/Maps/.*")
+  local map = world and world:match("([^/]+)$")
+  if map == "SP_OW_Main" then
+    cells = cells + 1
+    Seats(package, function(mesh, x, y, z, yaw, scale)
+      local key = string.format("%s %s %d %d %d", map, mesh, math.floor(x / 10 + 0.5), math.floor(y / 10 + 0.5), math.floor(z / 10 + 0.5))
+      if not seen[key] then
+        seen[key] = true
+        seats[map] = seats[map] or {}
+        table.insert(seats[map], {mesh, x, y, z, (yaw + 180) % 360 - 180, scale})
+      end
+    end)
   end
 end
 
@@ -212,4 +308,4 @@ for _, map in ipairs(maps) do
 end
 out:write(" },\n}\n")
 out:close()
-print(string.format("%d cells: %d seats, %d seat meshes -> %s", files, total, #meshes, output))
+print(string.format("%d cells: %d seats, %d seat meshes -> %s", cells, total, #meshes, output))

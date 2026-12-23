@@ -4,11 +4,12 @@
 # MoreLikeAAA's build runs it with -IfChanged: the list carries a fingerprint of the map files it
 # came from (container names, sizes, dates), and is only made again when those changed, so a game
 # update that moves, adds or removes seats is picked up by the next build (Update-Mods.ps1).
-# The map cells are in the game's "Maps" IoStore containers, each encrypted with its own key: the
-# community key list (https://github.com/formagGinoo/silverpalace-keys) is downloaded to
-# common\keys.json if missing, and again when it lacks a key. Containers are unpacked oldest first, patches over them, so each
-# cell is read as the game loads it. Where to sit on each kind of seat is measured on its mesh, from
-# the containers of the game's props. Work files go to decompiled\ and are removed afterwards.
+# The map cells are in the game's "Maps" IoStore containers; building interiors that load on their
+# own and the seats' meshes (where to sit on each kind is measured on them) are in those of the
+# game's props. Each is encrypted with its own key: the community key list
+# (https://github.com/formagGinoo/silverpalace-keys) is downloaded to common\keys.json if missing,
+# and again when it lacks a key. Containers are read oldest first, so the newest version of a cell
+# counts, as in the game. Work files go to decompiled\ and are removed afterwards.
 # Needs retoc (cargo install --git https://github.com/trumank/retoc retoc_cli) and the Lua runner
 # in common\tools\luarun (cargo build --release there).
 param(
@@ -66,7 +67,7 @@ $Meshes = Join-Path $Work "meshes"
 if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }
 New-Item -ItemType Directory -Force $Cells, $Meshes | Out-Null
 $SameDrive = (Split-Path -Qualifier $Work) -eq (Split-Path -Qualifier $GameDir)
-$skipped = 0
+$skipped = $number = 0
 foreach ($t in $Tocs) {
     $bytes = [IO.File]::ReadAllBytes($t.FullName)
     $guid = (0..3 | ForEach-Object { [BitConverter]::ToUInt32($bytes, 0x40 + 4 * $_).ToString("X8") }) -join ""
@@ -84,22 +85,27 @@ foreach ($t in $Tocs) {
     $data = $t.FullName -replace '\.utoc$', '.ucas'
     if ($SameDrive) { New-Item -ItemType HardLink -Path "$Work\c.ucas" -Target $data | Out-Null } else { Copy-Item $data "$Work\c.ucas" }
     $ErrorActionPreference = "Continue" # retoc fails on newer patches that only hold empty placeholders
+    $Out = "$Cells\{0:d4}" -f $number++ # (the list below is in this order)
     if ($t.Name -match 'Maps') {
-        & $Retoc -a $Keys[$guid] unpack "$Work\c.utoc" $Cells 2>&1 | Out-Null
+        & $Retoc -a $Keys[$guid] unpack "$Work\c.utoc" $Out 2>&1 | Out-Null
         if ($LASTEXITCODE) { $skipped++ }
     } else {
         foreach ($line in & $Retoc -a $Keys[$guid] list --path "$Work\c.utoc" 2>$null) {
-            if ($line -match '(\S+)\s+ExportBundleData\s.*/(SM_\w*(Chair|Sofa|Bench|Stool|Ottoman)\w*\.uasset)\s*$') {
-                & $Retoc -a $Keys[$guid] get "$Work\c.utoc" $Matches[1] "$Meshes\$($Matches[2])" 2>&1 | Out-Null
+            if ($line -notmatch '(\S+)\s+ExportBundleData\s.*/(SM_\w*(Chair|Sofa|Bench|Stool|Ottoman)\w*\.uasset|(?<=/OpenWorld/.*/)LI_\w+\.umap)\s*$') { continue }
+            $id, $file = $Matches[1], $Matches[2]
+            & $Retoc -a $Keys[$guid] get "$Work\c.utoc" $id "$Work\file" 2>&1 | Out-Null
+            if ((Test-Path "$Work\file") -and (Get-Item "$Work\file").Length) { # (empty: a placeholder in a patch)
+                $to = if ($file -like "*.umap") { New-Item -ItemType Directory -Force $Out | Out-Null; $Out } else { $Meshes }
+                Move-Item -Force "$Work\file" "$to\$file"
             }
         }
     }
     $ErrorActionPreference = "Stop"
     Remove-Item "$Work\c.utoc", "$Work\c.ucas"
-    Get-ChildItem $Cells -Recurse -Filter *.ubulk | Remove-Item
+    if (Test-Path $Out) { Get-ChildItem $Out -Recurse -Filter *.ubulk | Remove-Item }
 }
 $List = Join-Path $Work "cells.txt"
-Get-ChildItem $Cells -Recurse -Filter *.umap | ForEach-Object { $_.FullName } | Set-Content -Encoding ASCII $List
+Get-ChildItem $Cells | Sort-Object Name | Get-ChildItem -Recurse -Filter *.umap | ForEach-Object { $_.FullName } | Set-Content -Encoding ASCII $List
 Write-Host "$($Tocs.Count) containers ($skipped without readable cells)"
 & $LuaRun $Extractor $List $Meshes $Output $Fingerprint
 if ($LASTEXITCODE) { throw "Seat extraction failed" }

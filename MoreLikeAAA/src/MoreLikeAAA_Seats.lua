@@ -19,7 +19,7 @@ local LOOK = 1          -- s between looks at which seats are near
 local ADD = 2000        -- cm: seats this close get a claim (the game shows the prompt within 10 m)
 local DROP = 6000       -- cm: claims this far away are removed again
 local CELL = 2000       -- cm: grid cell of the seat lookup
-local OFFICIAL = 150    -- cm: a placed seat this close to one of the game's own is left to it
+local SAME = 50         -- cm: a placed seat this close to one of the game's own is that seat
 local REACH = 60        -- cm around a seat from which it can be sat on (any side: chairs stand at tables)
 local FIRST_ID = 2000000000 -- claim IDs from here on are this mod's (the game's are 9-digit)
 local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
@@ -27,6 +27,7 @@ local PHOTO = "/Module/CommonSubModule/SubModule_Photo/ModuleSystem/s_CSM_P_Phot
 local SCREENS = {LK_Key_Escape = 11801, LK_Key_F6 = 12901} -- keys and the screens they open: menu, photo mode
 
 local system, map, template, grid, seats, meshes -- the claim system, the map and its seats (grid nil: none)
+local official = {}                         -- seat index -> the game's own claim for that very seat
 local active, fresh = {}, {}                -- claim ID -> seat index while this mod's claim exists; those whose prop may still show
 local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
 local nextLook, hooked, pause = 0, false, 0
@@ -141,16 +142,16 @@ local function Setup()
     Hook()
   end
   local Chair = _SP.DataManager.DataEnumTypeConfig.EClaimType.Chair
-  local official = {} -- the game's own claims by grid cell
-  for _, c in pairs(sys.RawClaimTable) do
+  local claimed = {} -- the game's own claims by grid cell
+  for id, c in pairs(sys.RawClaimTable) do
     if (c.ClaimType or Chair) == Chair and not template then
       template = c
     end
     local p = c.Position
     if p then
       local key = math.floor(p.x / CELL) * 100000 + math.floor(p.y / CELL)
-      official[key] = official[key] or {}
-      table.insert(official[key], p)
+      claimed[key] = claimed[key] or {}
+      table.insert(claimed[key], {id = id, x = p.x, y = p.y, z = p.z})
     end
   end
   local data = require("MoreLikeAAA_SeatData")
@@ -159,24 +160,23 @@ local function Setup()
   if not (seats and template) then
     return false
   end
-  -- Seats by grid cell, leaving out those where the game has its own.
-  grid = {}
+  -- Seats by grid cell, and which of them the game has a claim of its own for.
+  grid, official = {}, {}
   for i = 1, #seats, 6 do
     local x, y = seats[i + 1], seats[i + 2]
     local cx, cy = math.floor(x / CELL), math.floor(y / CELL)
-    local taken = false
     for gx = cx - 1, cx + 1 do
       for gy = cy - 1, cy + 1 do
-        for _, p in ipairs(official[gx * 100000 + gy] or {}) do
-          taken = taken or (p.x - x) ^ 2 + (p.y - y) ^ 2 < OFFICIAL * OFFICIAL
+        for _, c in ipairs(claimed[gx * 100000 + gy] or {}) do
+          if (c.x - x) ^ 2 + (c.y - y) ^ 2 + (c.z - seats[i + 3]) ^ 2 < SAME * SAME then
+            official[i] = c.id
+          end
         end
       end
     end
-    if not taken then
-      local key = cx * 100000 + cy
-      grid[key] = grid[key] or {}
-      table.insert(grid[key], i)
-    end
+    local key = cx * 100000 + cy
+    grid[key] = grid[key] or {}
+    table.insert(grid[key], i)
   end
   return true
 end
@@ -228,6 +228,12 @@ local function Hide(id)
   end
 end
 
+-- Does the game itself offer seat i right now? (Some of its own seats only at times.)
+local function Offered(i)
+  local record = official[i] and system.ClaimRecords[official[i]]
+  return record and record.InstanceState == UE.ESPLEInstancesState.Active
+end
+
 local function Look(here)
   local added, dropped = 0, 0
   local cx, cy = math.floor(here.X / CELL), math.floor(here.Y / CELL)
@@ -235,7 +241,7 @@ local function Look(here)
     for gy = cy - 1, cy + 1 do
       for _, i in ipairs(grid[gx * 100000 + gy] or {}) do
         local id = FIRST_ID + i
-        if not active[id] and (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 < ADD * ADD then
+        if not active[id] and (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 < ADD * ADD and not Offered(i) then
           active[id], fresh[id] = i, true
           system.ClaimRecords[id] = {ID = id, ClaimData = Claim(i), InstanceState = UE.ESPLEInstancesState.Active, bDistanceCulled = false, Instance = nil}
           system.PendingList[id] = true
@@ -246,7 +252,7 @@ local function Look(here)
   end
   for id, i in pairs(active) do
     fresh[id] = true -- the game may have culled and remade its prop meanwhile: look again
-    if (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 > DROP * DROP then
+    if (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 > DROP * DROP or Offered(i) then
       active[id], fresh[id] = nil, nil
       Drop(id)
       dropped = dropped + 1
