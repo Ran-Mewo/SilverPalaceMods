@@ -1,4 +1,5 @@
--- MoreLikeAAA NPC knockdown: ride into a town NPC at speed and they are thrown and fall (ragdoll);
+-- MoreLikeAAA NPC knockdown: ride into a town NPC at speed, on a horse or in Morgane's wheelchair
+-- (called "the horse" below too), and they are thrown and fall (ragdoll);
 -- they get back up once you are out of sight (RagdollRecoverDistance away) or, as a backup, after
 -- 2 minutes. No limit on how many lie there.
 -- Settings: Ragdolls, RagdollWho, RagdollMinSpeed, RagdollForce, RagdollRecoverDistance.
@@ -28,8 +29,9 @@ local SCAN = 0.5          -- s between looks at who is around
 local NEAR = 2500         -- cm: NPCs this close are watched
 local CLOSE = 600         -- cm: watched NPCs this close (at the last look) are checked exactly
 local KICK = 800          -- cm: the same for bodies on the ground, which move more
-local HIT_RADIUS = 140    -- cm, horizontal, around the horse's body: half its width + an NPC
-local HIT_NOSE = 150      -- cm: its body reaches this far ahead of its middle (chest and head)...
+-- What hits: radius = cm, horizontal, around its body: half its width + an NPC; nose = cm its body
+-- reaches ahead of its middle (a horse's chest and head, a wheelchair's footrest)...
+local HITS = {horse = {radius = 140, nose = 150}, wheelchair = {radius = 90, nose = 60}}
 local HIT_BACK = 30       -- cm: ...and this far behind it: someone already behind you is not hit
 local HIT_HEIGHT = 250    -- cm
 local MIN_DOWN = 3        -- s down at least
@@ -41,6 +43,7 @@ local FAST_MEMORY = 0.3   -- s the horse's top speed counts for
 local GENERIC = "^SK_D_"  -- the shared townsfolk models
 
 local clock, nextScan = 0, 0
+local hit = HITS.horse                   -- what you ride now
 local px, py                             -- the horse last frame
 local fastX, fastY, fast2, fastAt = 0, 0, 0, 0 -- its top speed of the last moment
 local near = {}                          -- NPCs around that can fall: {actor, rig, x, y}
@@ -224,11 +227,11 @@ end
 --    when clipped on one side, rolling a little;
 --  * with some chance in all of it, so no two falls look alike.
 -- `at` is where the body is, `here` the horse, vx/vy its speed; strength 1 = a full hit.
-local function Throw(m, at, here, vx, vy, strength)
+function R.Throw(m, at, here, vx, vy, strength)
   local speed = math.sqrt(vx * vx + vy * vy)
   local fx, fy = vx / speed, vy / speed
   -- Where the body is across the horse's path: -1 (left edge) .. 1 (right edge).
-  local side = math.max(-1, math.min(1, ((at.Y - here.Y) * fx - (at.X - here.X) * fy) / HIT_RADIUS))
+  local side = math.max(-1, math.min(1, ((at.Y - here.Y) * fx - (at.X - here.X) * fy) / hit.radius))
   -- u: where it flies (level); s: to the right of that.
   local out = side * Rand(0.4, 1)
   local ux, uy = fx - fy * out, fy + fx * out
@@ -312,7 +315,7 @@ local function Knock(actor, rig, pa, at, here, vx, vy)
     error("physics asset " .. Name(pa) .. " makes no ragdoll for " .. rig.skeleton)
   end
   m:WakeAllRigidBodies()
-  local how = Throw(m, at, here, vx, vy, 1)
+  local how = R.Throw(m, at, here, vx, vy, 1)
   Log("knocked down %s (%s, physics %s) at %.0f km/h: %s", actor, rig.kind, rig.own and "own" or pa,
     math.sqrt(vx * vx + vy * vy) * 0.036, how)
 end
@@ -345,14 +348,14 @@ local function GetUp(actor, rec, why)
   Log("got up: %s (%s)%s", actor, why, failed and "; failed: " .. failed or "")
 end
 
--- Is a body within reach of the horse: HIT_RADIUS around its body, the line from just behind its
+-- Is a body within reach of the horse: hit.radius around its body, the line from just behind its
 -- middle to its nose, pointing where it runs? So people fall as the nose reaches them, not once
 -- the horse is halfway through them, and nobody at its side slips through between two frames.
 local function InReach(at, here, vx, vy)
   local dx, dy, speed = at.X - here.X, at.Y - here.Y, math.sqrt(vx * vx + vy * vy)
   local along, across = (dx * vx + dy * vy) / speed, (dx * vy - dy * vx) / speed
-  local beyond = math.max(along - HIT_NOSE, 0) -- ahead of the nose
-  return along > -HIT_BACK and across * across + beyond * beyond < HIT_RADIUS * HIT_RADIUS and math.abs(at.Z - here.Z) < HIT_HEIGHT
+  local beyond = math.max(along - hit.nose, 0) -- ahead of the nose
+  return along > -HIT_BACK and across * across + beyond * beyond < hit.radius * hit.radius and math.abs(at.Z - here.Z) < HIT_HEIGHT
 end
 
 -- The horse is close to a standing NPC: knock them down if it really reaches them.
@@ -447,14 +450,16 @@ local function Step(dt, riding)
       local at = Try(Call, rec.mesh, "K2_GetComponentLocation")
       if at and InReach(at, here, fastX, fastY) then
         rec.kicked = clock
-        pcall(Throw, rec.mesh, at, here, fastX, fastY, KICK_STRENGTH)
+        pcall(R.Throw, rec.mesh, at, here, fastX, fastY, KICK_STRENGTH)
       end
     end
   end
 end
 
+-- riding: "horse", "wheelchair" or nil.
 function R.Tick(dt, riding)
   clock = clock + (dt or 0)
+  hit = HITS[riding] or hit
   if clock < pause or not Config.Flag("Ragdolls") then
     return
   end

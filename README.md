@@ -4,7 +4,7 @@ Pak mods for Silver Palace (global PC client), installed by hand: no mod loader 
 
 | Mod | What it does |
 |---|---|
-| [MoreLikeAAA](MoreLikeAAA/README.md) | A HUD that stays out of the way, more like RDR2: no floating objective markers, the interaction prompt in the bottom-right corner above the control hints, generic control hints hidden. Ride your horse into town NPCs and they are thrown and fall (ragdoll). Every bench, chair, stool and sofa can be sat on. |
+| [MoreLikeAAA](MoreLikeAAA/README.md) | A HUD that stays out of the way, more like RDR2: no floating objective markers, the interaction prompt in the bottom-right corner above the control hints, generic control hints hidden. Ride your horse into town NPCs and they are thrown and fall (ragdoll). Every bench, chair, stool and sofa can be sat on, tram doors open at stops, and party members who fall in a fight stay on the field. |
 | [ClarityFix](ClarityFix/README.md) | Sharper image without editing Engine.ini: no depth-of-field blur on distant scenery, no chromatic aberration, no film grain, DLSS Ray Reconstruction on (less flicker). |
 
 Each mod has a settings file in `<game>\SilverPalace\Saved`, created on first start.
@@ -69,9 +69,10 @@ moved, new and removed seats by itself. By hand:
 powershell -ExecutionPolicy Bypass -File Extract-Seats.ps1
 ```
 
-It reads the open world's map cells from the game's "Maps" containers, each with its own key from
-the community key list (downloaded to `common\keys.json`, again when a key is missing), measures where to sit on each kind of
-seat on its mesh, and needs retoc
+It reads the open world's map cells from the game's "Maps" containers and the building interiors
+placed in them from those of the game's props, each with its own key from the community key list
+(downloaded to `common\keys.json`, again when a key is missing), measures where to sit on each kind
+of seat on its mesh, and needs retoc
 (`cargo install --git https://github.com/trumank/retoc retoc_cli`). Work files go to `decompiled\`
 and are removed afterwards; the output is sorted, so a rerun only changes what the game changed.
 

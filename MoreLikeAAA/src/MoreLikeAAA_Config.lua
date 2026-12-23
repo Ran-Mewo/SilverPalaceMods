@@ -29,22 +29,30 @@ PromptRight 60
 # inspect...) always stay.
 HideHints Jump Dash WalkRun FunctionWheel SummonMount
 
-# NPC knockdown: ride into a town NPC and they are thrown and fall over (ragdoll), then get back
-# up once you are out of sight. 1 = on, 0 = off.
+# NPC knockdown: ride into a town NPC, on a horse or in Morgane's wheelchair, and they are thrown
+# and fall over (ragdoll), then get back up once you are out of sight. 1 = on, 0 = off.
 Ragdolls 1
 # Which NPC kinds: SceneNPCActor = townspeople standing around, PatrolNPC = people walking routes
 # (maids, enforcers). The walking crowd can't fall: those are not real characters.
 RagdollWho PatrolNPC SceneNPCActor
-# Slowest horse speed that knocks people down, in cm/s (a trot is roughly 400, a gallop 1000+).
+# Slowest speed that knocks people down, in cm/s (a trot is roughly 400, a gallop 1000+).
 RagdollMinSpeed 400
 # How hard they are thrown: 1 = at the horse's speed.
 RagdollForce 0.7
 # They get up once you are this many meters away (or after 2 minutes). No limit on how many lie there.
 RagdollRecoverDistance 25
 
+# Party members who fall in a fight drop as a ragdoll and stay on the field until they are back or
+# you are RagdollRecoverDistance away. 1 = on, 0 = the game's death animation, then they vanish.
+RagdollParty 1
+
 # Benches, chairs, stools and sofas: 1 = all of them can be sat on, like the game's own benches;
 # 0 = only the game's own.
 Seats 1
+
+# Tram doors: 1 = they open whenever a tram stands still, so you can get in and out; 0 = always
+# closed, as in the game.
+TramDoors 1
 ]]
 
 local function Parse(text)

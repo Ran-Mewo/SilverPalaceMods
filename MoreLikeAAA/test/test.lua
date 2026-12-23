@@ -357,8 +357,10 @@ do
   -- a story NPC at 3 m (or whoever `setup` puts there), 10 frames a second. Returns the calls
   -- and the events, "; " between them.
   local PawnLookups, Asked
+  local Playing = 1001 -- the character played
   local function Ride(config, speed, seconds, setup, riding)
     local _, S = Run(config, 2)
+    require("MoreLikeAAA_Fallen").Tick, require("MoreLikeAAA_Trams").Tick = function() end, function() end -- (tested below)
     local horse = {loc = {X = 0, Y = 0, Z = 0}}
     function horse:K2_GetActorLocation() return {X = self.loc.X, Y = self.loc.Y, Z = self.loc.Z} end
     function horse:GetClass() return Class("SPCharacter_VehicleHorse") end
@@ -393,7 +395,8 @@ do
     local OT = _SP.DataManager.DataEnumTypeConfig.OperationType
     OT.Ride, OT.FlyingHorse, OT.FallingHorse, OT.Falling = 2, 4, 5, 14
     S.RoleManagerSystem = {Vr_IsFalling = function() return false end}
-    S.RoleManagerModule = {GetRidingStateDetail = function() return riding ~= false, false, true end}
+    S.RoleManagerModule = {GetRidingStateDetail = function() return riding ~= false, false, true end,
+      GetCurrentCharacterID = function() return Playing end}
     Calls, Events, PawnLookups, Asked = {}, {}, 0, {}
     for tick = 1, math.floor(seconds * 10 + 0.5) do
       Tick = tick
@@ -458,6 +461,14 @@ do
   assert(clipped:match("^down SceneNPCActor_1 @%d$"), "someone at the horse's shoulder slipped through: " .. clipped)
   local _, missed = Ride(nil, 1000, 1, function(p) p[1].loc.Y = 150 end)
   assert(missed == "", "knocked down out of reach: " .. missed)
+  -- Morgane in her wheelchair does the same on foot, from closer: it is smaller than a horse.
+  Playing = 1507
+  local _, chair = Ride(nil, 600, 3, nil, false)
+  assert(chair == "down SceneNPCActor_1 @7", "wheelchair: " .. chair)
+  local _, beside = Ride(nil, 600, 3, function(p) p[1].loc.Y = 100 end, false)
+  Playing = 1001
+  local _, onfoot = Ride(nil, 600, 3, nil, false)
+  assert(beside == "" and onfoot == "", "knocked down out of the wheelchair's reach or on foot: " .. beside .. onfoot)
   -- A group reached in the same frame falls one per frame (making a ragdoll takes a moment).
   local _, group = Ride(nil, 1000, 1, function(p) p[2] = Townsperson("SceneNPCActor_2", 500, 50) end)
   assert(group == "down SceneNPCActor_1 @4; down SceneNPCActor_2 @5", "group not knocked down one per frame: " .. group)
@@ -784,7 +795,7 @@ do
   local function Vec(x, y, z) return {x = x, y = y, z = z} end
   local function Rot(p, y, r) return {pitch = p, yaw = y, roll = r} end
   local function Arr(list) return {Num = function() return #list end, Get = function(_, i) return list[i] end} end
-  -- The map data: a bench 10 m away, one 500 m away, one on top of the game's own claim.
+  -- The map data: a bench 10 m away, one 500 m away, one standing 1 m from the game's own.
   local DATA = {
     meshes = {{"SM_Bench", {{-30, 39, 2}, {30, 39, 2}}, {0, 4, 80, 40}}},
     maps = {SP_OW_Main = {1, 1000, 0, 5, 90, 1, 1, 50000, 0, 5, 0, 1, 1, 100, 0, 5, 0, 1}},
@@ -858,7 +869,7 @@ do
   assert(c.TriggerBoxPosition.x == 0 and c.TriggerBoxPosition.y == 4 and c.TriggerBoxExtent.x == 140 and c.TriggerBoxExtent.y == 100, "trigger box")
   local n = 0
   for id in pairs(system.ClaimRecords) do n = n + 1 end
-  assert(n == 1, "claims for the far bench or the one where the game has its own: " .. n)
+  assert(n == 2, "not a claim each for the near bench and the one beside the game's own, and none for the far one: " .. n)
   -- The game checks its own claims against level data; this mod's are always shown.
   assert(system:IsClaimVisible(ID) and not system:IsClaimVisible(900000634), "visibility")
   -- The prop the chair entity brings (the game's own bench) is hidden once it is made.
@@ -902,6 +913,19 @@ do
     return p.PhotoMode
   end
   assert(Photo(7) == 2 and Photo(0) == 1, "photo mode")
+  -- A seat that is the game's own (same spot) is left to it only while the game offers it; one
+  -- standing beside it is always this mod's.
+  DATA.maps.SP_OW_Main = {1, 10, 0, 5, 0, 1, 1, 90, 0, 5, 0, 1}
+  Seats = Start(nil)
+  Seats.Tick(1)
+  assert(system.ClaimRecords[ID] and system.ClaimRecords[ID + 6], "a bench is missing next to the game's own, or while the game doesn't offer it")
+  system.ClaimRecords[900000634] = {ID = 900000634, InstanceState = 2}
+  Seats.Tick(1)
+  assert(system.ClaimRecords[ID].InstanceState == 4 and system.ClaimRecords[ID + 6].InstanceState == 2, "the game's own bench got a second claim")
+  DATA.maps.SP_OW_Main = {1, 1000, 0, 5, 90, 1, 1, 50000, 0, 5, 0, 1, 1, 100, 0, 5, 0, 1}
+  Seats = Start(nil)
+  Seats.Tick(1)
+  record = system.ClaimRecords[ID]
   -- 100 m away: the claim is handed back to the claim system to remove.
   here.X = 11000
   Seats.Tick(1)
@@ -923,7 +947,157 @@ do
 end
 
 ---------------------------------------------------------------------------------------------
--- 7. Debug logs: off, nothing is kept or written; on, one small file per topic in %TEMP%.
+-- 7. Trams: doors open while one stands, closed while it moves.
+---------------------------------------------------------------------------------------------
+do
+  local function Tram(speed) return {speed = speed, CanOpenTheDoor = false, GetSpeed = function(t) return t.speed end, GetName = function() return "BP_TramBase_C_1" end} end
+  local tram, car = Tram(0), {GetSpeed = function() return 0 end}
+  local function Start(config)
+    Fresh{
+      UE = {
+        AActor = {}, APublicTransitActorBase = {StaticClass = function() return "Transit" end},
+        TArray = function() local l = {} return {l = l, Num = function() return #l end, Get = function(_, i) return l[i] end} end,
+        UGameplayStatics = {GetAllActorsOfClass = function(_, class, out) assert(class == "Transit") out.l[1], out.l[2] = car, tram end},
+      },
+      _SP = {GetWorld = function() return {} end, LoadManager = Files(config), PathUtil = PathUtil},
+    }
+    return require("MoreLikeAAA_Trams")
+  end
+  local Trams = Start("TramDoors 0")
+  Trams.Tick(1)
+  assert(not tram.CanOpenTheDoor, "tram doors opened although turned off")
+  Trams = Start(nil)
+  Trams.Tick(1)
+  assert(tram.CanOpenTheDoor == true and tram.StopTime > 1, "doors closed at a stop")
+  tram.StopTime = 0.3 -- (the tram counts down by itself)
+  Trams.Tick(1)
+  assert(tram.StopTime > 1, "doors close while still at the stop")
+  tram.speed = 300
+  Trams.Tick(1)
+  assert(tram.CanOpenTheDoor == false, "doors open while moving")
+  assert(car.CanOpenTheDoor == nil, "cable car touched")
+  print("OK trams: doors open while standing, closed while moving, cable cars left alone")
+end
+
+---------------------------------------------------------------------------------------------
+-- 8. A party member who dies leaves a ragdoll copy; the real character is only hidden.
+---------------------------------------------------------------------------------------------
+do
+  local healthy, id, montage, made, pawn, limp
+  local function V(x, y, z) return {X = x, Y = y, Z = z} end
+  local BONE = {thigh_l = V(0, 10, 90), calf_l = V(0, 10, 43), upperarm_l = V(0, 18, 140), upperarm_r = V(0, -18, 140)}
+  local function Mesh(asset, bones)
+    local m = {asset = asset, shown = true, at = V(0, 0, 0), calls = {}}
+    return setmetatable(m, {__index = function(_, k)
+      local own = ({
+        IsValid = function() return not m.gone end, IsVisible = function() return true end,
+        GetSkeletalMeshAsset = function() return m.asset and {GetName = function() return m.asset end} end,
+        SetSkeletalMeshAsset = function(_, a) m.asset = a:GetName() end,
+        GetBoneIndex = function() return bones and 1 or -1 end, GetAttachSocketName = function() return "hand" end,
+        SetHiddenInGame = function(_, on) m.shown = not on end,
+        K2_GetComponentToWorld = function() return "transform" end, K2_GetComponentLocation = function() return m.at end,
+        GetSocketLocation = function(_, b) return BONE[b] or V(0, 0, 90) end,
+        GetNumBones = function() return 1 end, GetBoneName = function() return "pelvis" end,
+        IsSimulatingPhysics = function() return m.limp end, SetSimulatePhysics = function(_, on) m.limp = on limp = on and m or limp end,
+        GetAnimInstance = function() return {GetCurrentActiveMontage = function() return montage end, Montage_GetPosition = function() return 0.4 end} end,
+      })[k]
+      return own or type(k) == "string" and k:find("^%u") and function(_, ...) m.calls[k] = {...} end or nil
+    end})
+  end
+  local function Pawn()
+    local p = {Mesh = Mesh("SK_Body", true), loc = V(0, 0, 0)}
+    p.meshes = {p.Mesh, Mesh("SK_Face", true), Mesh("SK_Sword", false)}
+    function p:IsValid() return true end
+    function p:K2_GetActorLocation() return self.loc end
+    function p:GetVelocity() return V(0, 0, 0) end
+    function p:GetActorForwardVector() return V(1, 0, 0) end
+    function p:K2_GetComponentsByClass() return {Num = function() return #p.meshes end, Get = function(_, i) return p.meshes[i] end} end
+    return p
+  end
+  local function Start(config)
+    healthy, id, montage, made, limp, pawn = true, 1501, nil, {}, nil, Pawn()
+    Fresh{
+      UE = {
+        USkeletalMeshComponent = {StaticClass = function() end}, ASkeletalMeshActor = {StaticClass = function() end},
+        USPRoleManagerSystem = {StaticClass = function() end},
+        USPGameSystemManager = {Get = function() return {GetGameSystem = function() return {IsValid = function() return true end,
+          Sq_IsCurrentCharacterHealthy = function() return healthy end, Ca_GetCurrentCharacterID = function() return id end} end} end},
+        UGameplayStatics = {GetPlayerPawn = function() return pawn end},
+        ESpawnActorCollisionHandlingMethod = {AlwaysSpawn = 1}, EVisibilityBasedAnimTickOption = {AlwaysTickPoseAndRefreshBones = 0},
+        EAttachmentRule = {KeepWorld = 1}, ECollisionEnabled = {PhysicsOnly = 2}, ECollisionResponse = {ECR_Ignore = 0, ECR_Block = 2},
+        ECollisionChannel = {ECC_WorldStatic = 0, ECC_WorldDynamic = 1, ECC_Pawn = 2, ECC_PhysicsBody = 4},
+        FVector = V, LoadObject = function(path) return path end,
+      },
+      _SP = {
+        GetWorld = function() return {SpawnActor = function()
+          local a = {SkeletalMeshComponent = Mesh(nil, true), IsValid = function() return true end}
+          function a:SetActorHiddenInGame(on) self.shown = not on end
+          function a:K2_DestroyActor() self.gone, self.SkeletalMeshComponent.gone = true, true end
+          made[#made + 1] = a
+          return a
+        end} end,
+        LoadManager = Files(config), PathUtil = PathUtil,
+      },
+    }
+    return require("MoreLikeAAA_Fallen")
+  end
+  local function Ticks(F, n) for _ = 1, n do F.Tick(0.1) end end
+  local Death = {GetName = function() return "AN_Alf_ShotGun_C_H_NormalDeath_F_Montage" end}
+  local function Die(F)
+    Ticks(F, 3)
+    healthy = false
+    Ticks(F, 2) -- the animation starts a moment later
+    assert(#made == 0, "copied before the death animation")
+    montage = Death
+    Ticks(F, 1)
+  end
+  local F = Start(nil)
+  Die(F)
+  -- Copies of body, face and sword, hidden at first, playing along.
+  assert(#made == 3 and not made[1].shown and pawn.Mesh.shown, "no hidden copy")
+  local body, face, sword = made[1].SkeletalMeshComponent, made[2].SkeletalMeshComponent, made[3].SkeletalMeshComponent
+  assert(body.asset == "SK_Body" and body.calls.PlayAnimation[1] == Death and body.calls.SetPosition[1] == 0.4, "copy not in the same pose")
+  assert(face.calls.SetLeaderPoseComponent[1] == body and face.calls.K2_AttachToComponent[2] == "None", "face doesn't follow")
+  assert(not sword.calls.SetLeaderPoseComponent and sword.calls.K2_AttachToComponent[2] == "hand", "sword not in the hand")
+  Ticks(F, 3)
+  -- It takes the character's place and falls, on the joints of the body its size.
+  assert(limp == body and made[1].shown and made[3].shown and not pawn.Mesh.shown and not pawn.meshes[2].shown, "didn't fall")
+  assert(body.calls.SetPhysicsAsset[1]:find("/SK_ManDefault_C_Body01_PhysicsAsset%.SK_Man"), "wrong body: " .. body.calls.SetPhysicsAsset[1])
+  assert(body.calls.SetCollisionResponseToAllChannels[1] == 0 and body.calls.SetCollisionEnabled[1] == 2, "the body is in the way of the fight")
+  assert(body.calls.SetAllPhysicsLinearVelocity[1].X < -100, "not thrown back")
+  -- The next one takes over: it stays there. The fallen one is back: it goes, and they show again.
+  local fallen = pawn
+  pawn, healthy, id, montage = Pawn(), true, 1502, nil
+  Ticks(F, 60)
+  assert(not made[1].gone, "the body vanished at the switch")
+  pawn, id = fallen, 1501
+  Ticks(F, 1)
+  assert(made[1].gone and made[2].gone and made[3].gone and fallen.Mesh.shown and fallen.meshes[3].shown, "still lying there though back")
+  -- Far away it goes too.
+  F = Start(nil)
+  Die(F)
+  Ticks(F, 3)
+  pawn, healthy, id = Pawn(), true, 1502
+  Ticks(F, 40)
+  pawn.loc = V(3000, 0, 0)
+  Ticks(F, 6)
+  assert(made[1].gone and #made == 3, "still there 30 m away")
+  -- An error: the character shows again and the game's own death goes on.
+  F = Start(nil)
+  Die(F)
+  UE.LoadObject = function() error("no asset") end
+  Ticks(F, 3)
+  assert(made[1].gone and pawn.Mesh.shown, "left invisible after an error")
+  F = Start("RagdollParty 0")
+  Ticks(F, 3)
+  healthy, montage = false, Death
+  Ticks(F, 5)
+  assert(#made == 0, "ragdoll although turned off")
+  print("OK fallen party members: a copy in the same pose falls and stays, out of the fight's way, until they are back or far away")
+end
+
+---------------------------------------------------------------------------------------------
+-- 9. Debug logs: off, nothing is kept or written; on, one small file per topic in %TEMP%.
 ---------------------------------------------------------------------------------------------
 do
   Fresh{UE = {}, _SP = {}}

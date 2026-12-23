@@ -10,8 +10,8 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
   them (down to their bottom line when no hints show) and keeps the game's look.
 - **Generic control hints hidden** (bottom right): Jump, Dash, Walk/Run, Function Wheel, Summon
   Mount. Context hints stay: Grab, Inspect, vault/climb at ledges, riding, flying, exit inspect...
-- **NPC knockdown**: ride into a town NPC at speed and they are thrown and fall (ragdoll); they get
-  back up once you are out of sight. How they fall depends on the hit: where the horse caught them
+- **NPC knockdown**: ride into a town NPC at speed, on your horse or in Morgane's wheelchair, and they
+  are thrown and fall (ragdoll); they get back up once you are out of sight. How they fall depends on the hit: where the horse caught them
   (thrown out to that side, twisting), how fast it was (a trot topples, a gallop launches), head or
   feet first, plus some chance. Bodies on the ground are real physics objects: you, your horse,
   other people and vehicles all bump into them and push them around, and riding over one kicks it
@@ -19,7 +19,12 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
   Who falls: townspeople standing around and people walking fixed routes (maids, enforcers). Not
   the walking crowd (those are not real characters: nothing to ragdoll), named characters you can
   talk to, companions or enemies.
-- **Sit anywhere**: every bench, chair, stool and sofa in the open world (about 9,500) can be sat
+- **Fallen party members stay**: someone who dies in a fight drops as a ragdoll and stays lying on the
+  field when the next one takes over, until they are back or you are far away. Only to be seen: a
+  body is in nobody's way and changes nothing in the fight.
+- **Tram doors open** whenever a tram stands still, and close when it moves off, so you can get in and
+  out.
+- **Sit anywhere**: every bench, chair, stool and sofa in the open world (about 9,800, building interiors included) can be sat
   on, like the game's few sittable benches: walk up to one, "F | Sit", move to stand up. The
   menu (Escape) and photo mode (F6) open while seated, on the game's own benches too. Long benches
   and sofas have two or three places. Sitting on these does not heal your party (the game's own
@@ -43,15 +48,18 @@ delete the file to get the defaults back.
 | `RagdollMinSpeed` | `400` | slowest horse speed that knocks people down (cm/s; gallop 1000+) |
 | `RagdollForce` | `0.7` | how hard they are thrown (1 = at the horse's speed) |
 | `RagdollRecoverDistance` | `25` | they get up once you are this many meters away (or after 2 min); no limit on how many lie there |
+| `RagdollParty` | `1` | party members who fall in a fight stay on the field as a ragdoll; `0` = the game's death animation, then they vanish |
 | `Seats` | `1` | every bench, chair, stool and sofa can be sat on; `0` = only the game's own |
+| `TramDoors` | `1` | tram doors open at stops; `0` = always closed, as in the game |
 
 ## Debug logs
 
 Off: the mod writes no file besides its settings file and measures nothing. To turn them on, set
 `LOGGING = true` in `src\MoreLikeAAA_Config.lua` and rebuild (`build.ps1 -Install`; the build
-says so when a pak has them on). The mod then keeps two small files in the OS temp folder:
+says so when a pak has them on). The mod then keeps a few small files in the OS temp folder:
 `%TEMP%\MoreLikeAAA_Ragdoll.txt` (who was knocked down or got up and why, and what the knockdown
-costs per frame) and `%TEMP%\MoreLikeAAA_PromptLayout.txt` (where the prompt was put). Each
+costs per frame) and `%TEMP%\MoreLikeAAA_PromptLayout.txt` (where the prompt was put), and
+`Seats.txt`, `Fallen.txt` and `Trams.txt` named the same way. Each
 holds its last 80 lines and is rewritten in place, so they never grow or pile up. Set it back to
 `false` and rebuild when done.
 
@@ -70,7 +78,7 @@ Plain-Lua wrappers (`src\`) replace three game scripts; each loads the untouched
 |---|---|
 | `s_CSM_NT_NavigationUISystem` | `RequestCreateNavigationTrack` returns nothing for objective NavTypes (`HIDDEN`) |
 | `c_UMG_BigWorld_InteractingObject_MultiList_K3` | after `OnShow` / `OnListInitFinished`, `MoreLikeAAA_Prompt` aligns the prompt list to the bottom-right and pads it to sit above the hints |
-| `c_UMG_Common_Operation` | filters the hint lists from the game's OperationTable and the `Check*` functions; its per-frame tick drives `MoreLikeAAA_Ragdoll` and `MoreLikeAAA_Seats` and tells `MoreLikeAAA_Prompt` how many hint rows show |
+| `c_UMG_Common_Operation` | filters the hint lists from the game's OperationTable and the `Check*` functions; its per-frame tick drives `MoreLikeAAA_Ragdoll`, `MoreLikeAAA_Fallen`, `MoreLikeAAA_Seats` and `MoreLikeAAA_Trams`, and tells `MoreLikeAAA_Prompt` how many hint rows show |
 
 Seats: the game's sittable benches are "claims" (rows of its claim table: a position, up to three
 places to sit and a chair entity that brings the sit prompt and animations). Town props can't be
@@ -80,6 +88,9 @@ found at runtime (the game draws them through FastGeo, invisible to scripts), so
 player `MoreLikeAAA_Seats` adds a claim for each, built like the game's own (places at the
 same distance and height from the seat as on the game's bench, measured on each seat's mesh), hides the bench prop the chair entity brings, and skips the healing and the
 sit report the game's chairs do; claims 60 m away are removed again.
+
+Trams: the game's tram blueprint has working doors and folding steps, but its "stopped at a station"
+event never sets the variable that opens them; `MoreLikeAAA_Trams` sets it while a tram stands.
 
 `MoreLikeAAA_Config` holds the settings, the debug logs (off) and the hook helper. Cost per frame: a few
 comparisons on foot (once a second, a look at the seats in the 3 x 3 grid cells around you); while riding, one look at the player's position plus arithmetic, and every
