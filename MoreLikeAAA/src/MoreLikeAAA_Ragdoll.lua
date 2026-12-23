@@ -456,11 +456,6 @@ local function Step(dt, riding)
   end
 end
 
--- An NPC the mod uses elsewhere: false = never falls, nil = like anyone again.
-function R.Spare(actor, state)
-  known[actor] = state
-end
-
 -- riding: "horse", "wheelchair" or nil.
 function R.Tick(dt, riding)
   clock = clock + (dt or 0)

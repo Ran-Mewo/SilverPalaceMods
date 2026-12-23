@@ -930,6 +930,60 @@ do
   Seats.Tick(1)
   Settle(Seats)
   record = system.ClaimRecords[ID]
+  -- In a tram at (100, 0, 50), turned by 90 degrees: a chair is a claim where the tram is, its prop
+  -- and whoever sits down ride along.
+  do
+    local tramAt, pawn = {X = 100, Y = 0, Z = 50}, {at = {X = 0, Y = 0, Z = 0}}
+    local function Rigid(at) return {Rotation = {ToRotator = function() return {Yaw = 90} end}, at = at,
+      TransformPositionNoScale = function(_, p) return {X = at.X - p.Y, Y = at.Y + p.X, Z = at.Z + p.Z} end} end
+    local hull = {IsValid = function() return true end, K2_GetComponentToWorld = function() return Rigid(tramAt) end}
+    UE.UKismetMathLibrary = {InverseTransformLocation = function(t, p) return {X = p.Y - t.at.Y, Y = t.at.X - p.X, Z = p.Z - t.at.Z} end}
+    UE.FVector = function(x, y, z) return {X = x, Y = y, Z = z} end
+    UE.FRotator, UE.FHitResult = function() end, function() end
+    UE.EAttachmentRule, UE.EDetachmentRule = {SnapToTarget = 2, KeepWorld = 1}, {KeepWorld = 1}
+    local function Mover(o)
+      o.IsValid = function() return true end
+      o.K2_AttachToComponent = function(_, to) o.on = to return true end
+      o.K2_DetachFromActor = function() o.on = nil end
+      o.K2_SetActorRelativeLocation = function(_, p) o.place = p o.at = hull.K2_GetComponentToWorld():TransformPositionNoScale(p) end
+      o.K2_SetActorRelativeRotation = function() end
+      return o
+    end
+    Mover(pawn)
+    pawn.CapsuleComponent = {GetScaledCapsuleHalfHeight = function() return 90 end}
+    pawn.K2_GetActorLocation = function() return pawn.at end
+    UE.UGameplayStatics.GetPlayerPawn = function() return pawn end
+    Seats.Aboard(hull, {{X = 200, Y = -100, Z = 74}, {X = 200, Y = 100, Z = 74}})
+    Settle(Seats)
+    local id = 2100000001
+    local chair = system.ClaimRecords[id]
+    assert(chair and system.ClaimRecords[id + 1] and chair.ClaimData.Position.x == 200 and chair.ClaimData.Position.y == 200
+      and chair.ClaimData.Rotation.yaw == 90 and chair.ClaimData.SlotCount == 1, "no claim on the tram's chair")
+    local prop = Mover({K2_GetComponentsByClass = function() return Arr({}) end})
+    chair.Instance = {InteractingObjectHandle = {GetInteractingObjectActor = function() return prop end}}
+    Seats.Tick(0.016)
+    assert(prop.on == hull and prop.place.X == 200, "the chair's interaction doesn't ride along")
+    -- The tram drove on: sitting down happens where it is now.
+    tramAt.Y = 500
+    local B = package.loaded[CHAIR]
+    local owner = {ID = id, InstanceData = chair.ClaimData, ParentSystem = {ParentSubModule = {SubModuleConfig = {ClaimState = {Standed = 0, SittingDown = 1, Seated = 2, StandingUp = 3}}}}}
+    local seat = setmetatable({Owner = owner}, {__index = B})
+    seat:OnInteractingObjectStateChange(0, 1)
+    assert(chair.ClaimData.Position.y == 700, "sat down where the tram was")
+    assert(pawn.on == hull and pawn.place.X == 271 and pawn.place.Y == -100 and pawn.place.Z == 74 + 0.5 + 90, "not on the seat")
+    tramAt.Y = 900 -- the character was left behind
+    Seats.Tick(0.016)
+    assert(pawn.at.Y == 900 + 271, "doesn't ride along")
+    seat:OnInteractingObjectStateChange(2, 3)
+    assert(pawn.on == hull, "let go before standing")
+    seat:OnInteractingObjectStateChange(3, 0)
+    assert(not pawn.on, "still attached after standing up")
+    -- Getting out removes the claims, and nothing holds on to the character.
+    seat:OnInteractingObjectStateChange(0, 1)
+    Seats.Ashore()
+    assert(not pawn.on and chair.InstanceState == 4 and system.ClaimRecords[id + 1].InstanceState == 4, "still on board after getting out")
+    UE.UGameplayStatics.GetPlayerPawn = function() return {K2_GetActorLocation = function() return here end} end
+  end
   -- 100 m away: the claim is handed back to the claim system to remove.
   here.X = 11000
   Seats.Tick(1)
@@ -999,7 +1053,7 @@ do
     Trams.Tick()
     Trams.Tick()
   end
-  Start("TramPassengers 0")
+  Start("TramSeats 0")
   assert(#listeners == 1, "listening " .. #listeners .. " times")
   listeners[1](1111390100 + DEPART)
   listeners[1](1111390200 + ARRIVE) -- a station far away
@@ -1022,140 +1076,56 @@ do
   signY = -450
   listeners[1](1111390100 + ARRIVE)
   assert(doors.K2_SetRelativeRotation_[1].Yaw == 180 and #tram.ramps == 2, "doors on the wrong side")
-  Start("TramDoors 0\nTramPassengers 0")
+  Start("TramDoors 0\nTramSeats 0")
   assert(#listeners == 0, "listening although turned off")
 
-  -- The interior: a chair on each mount, random townspeople on some of them.
+  -- The interior: a chair on each mount, sittable while on board.
   local function V(x, y, z) return {X = x, Y = y, Z = z} end
-  local here, tram, street, spawned, gone, ordered, refuse
-  local function Person(handle)
-    local p = {PlotHandle = handle, IsValid = function() return true end, WasRecentlyRendered = function() return true end}
-    p.LeaderMesh = {GetSocketLocation = function(_, bone) assert(bone == "pelvis") return V(p.at.X - 5, p.at.Y, p.at.Z + 50) end}
-    p.MovementComponent = {SetComponentTickEnabled = function(_, on) p.walks = on end}
-    function p:K2_AttachToComponent(hull) self.on = hull return true end
-    function p:K2_DetachFromActor() self.on = nil end
-    function p:K2_SetActorRelativeLocation(at) self.at = at end
-    return p
-  end
+  local tram, told, raise
   local function Interior(config)
-    here, spawned, gone, ordered, refuse, street = V(0, 0, 0), 0, {}, {}, 0, {} -- nobody around
-    tram = {CanOpenTheDoor = false, chairs = {}, bHidden = false, IsValid = function(t) return not t.destroyed end, K2_GetActorLocation = function() return V(1000, 0, 0) end, GetTransform = function() return "here" end}
+    told, raise = {}, {}
+    tram = {CanOpenTheDoor = false, chairs = {}, IsValid = function() return true end, K2_GetActorLocation = function() return V(1000, 0, 0) end}
     local mounts = {Chair_01 = V(-72, -136, 74), Chair_02 = V(72, -136, 74), Chair_03 = V(-72, 136, 74), Chair_04 = V(72, 136, 74)}
     tram.BodyMesh = {DoesSocketExist = function(_, n) return mounts[n] ~= nil end, GetSocketTransform = function(_, n) return {Translation = mounts[n]} end,
-      GetCollisionProfileName = function() return "LevelBuilding" end, K2_GetComponentToWorld = function() return "hull" end}
-    function tram:AddComponentByClass()
-      local c = setmetatable({}, {__index = function(t, k) return function(_, ...) t[k .. "_"] = {...} end end})
-      self.chairs[#self.chairs + 1] = c
-      return c
-    end
-    local plots = {
-      IsValid = function() return true end,
-      PreOrderSceneNPCWithOption = function(_, who, order)
-        assert(order.PlotTypeID == 93200005 or order.PlotTypeID == 93100010, "not an ordinary townsperson: " .. order.PlotTypeID)
-        ordered[order.PlotTypeID] = (ordered[order.PlotTypeID] or 0) + 1
-      end,
-      TryAbandonSceneNPC = function(_, kind) ordered[kind] = ordered[kind] - 1 end,
-      -- Like the game's: -1 for someone who wasn't ordered or has no label (or isn't loaded yet).
-      AsyncSpawnSceneNPC = function(_, kind, _, _, param)
-        refuse = refuse - 1
-        if refuse >= 0 or (ordered[kind] or 0) < 1 or not param.PlotLabel then return -1 end
-        spawned = spawned + 1
-        street[#street + 1] = Person(100 + spawned)
-        street[#street].hidden = param.bSpawnInvisible
-        return 100 + spawned
-      end,
-      PlotAnim_BodyState = function(_, h, pose) for _, p in ipairs(street) do if p.PlotHandle == h then p.pose = pose.ID return true end end end,
-      SetPlotActorVisibility = function(_, h, on) for _, p in ipairs(street) do if p.PlotHandle == h then assert(p.on and p.pose, "seen before sitting on the tram") p.hidden = not on end end end,
-      CallRecycleSceneNPC = function(_, h) gone[#gone + 1] = h end,
-    }
+      GetCollisionProfileName = function() return "LevelBuilding" end}
+    function tram:AddComponentByClass() self.chairs[#self.chairs + 1] = Part() return self.chairs[#self.chairs] end
     local class = function(name) return {StaticClass = function() return name end} end
     Fresh{
       UE = {
-        AActor = {}, APublicTransitActorBase = class("Transit"), APlotActorBase = class("SceneNPC"), UStaticMeshComponent = class("Mesh"), USPPlotActorManagerSystem = class("Plots"),
+        AActor = {}, APublicTransitActorBase = class("Transit"), UStaticMeshComponent = class("Mesh"),
         TArray = function() local l = {} return {l = l, Num = function() return #l end, Get = function(_, i) return l[i] end} end,
         UGameplayStatics = {
-          GetAllActorsOfClass = function(_, c, out) for i, a in ipairs(c == "Transit" and {tram} or street) do out.l[i] = a end end,
-          GetPlayerPawn = function() return {K2_GetActorLocation = function() return here end} end,
+          GetAllActorsOfClass = function(_, _, out) out.l[1] = tram end,
+          GetPlayerPawn = function() return {K2_GetActorLocation = function() return V(1300, 0, 0) end} end,
         },
-        USPGameSystemManager = {Get = function() return {GetGameSystem = function() return plots end} end},
-        LoadObject = function(path)
-          return path:find("Chair") and {GetBoundingBox = function() return {Max = V(67, 36, 108)} end} or {RowStruct = function() return {} end}
-        end,
-        UDataTableFunctionLibrary = {
-          GetDataTableColumnAsString = function(_, column)
-            assert(column == "AvatarMeshAsset")
-            local list = {}
-            for i, name in ipairs({"Man_93200005", "Woman_93100010", "Raymond_93200011", "Man_95200000", "210155_template_93103002", "TypeD_Man_Template"}) do
-              list[i] = "/Game/LogicRes/DevelopGame/Plot/AvatarMeshAsset/PDA_PlotActor_Avatar_" .. name .. ".PDA_PlotActor_Avatar_" .. name
-            end
-            return {ToTable = function() return list end}
-          end,
-          GetDataTableRowNames = function() return {ToTable = function() return {"0"} end} end,
-          GetDataTableRowFromName = function(_, name, row) assert(name == "0") row.MinPassengerCount, row.MaxPassengerCount = 2, 3 end,
-        },
-        UKismetMathLibrary = {InverseTransformLocation = function(t, at) assert(t == "hull") return at end},
-        EAttachmentRule = {SnapToTarget = 2, KeepRelative = 0}, EDetachmentRule = {KeepWorld = 1}, EComponentMobility = {Movable = 2},
-        ERelativeTransformSpace = {RTS_Component = 2}, EPlotActorCallerType = {System = 1},
+        LoadObject = function() return {GetBoundingBox = function() return {Max = V(67, 36, 108)} end} end,
+        EAttachmentRule = {SnapToTarget = 2}, EComponentMobility = {Movable = 2}, ERelativeTransformSpace = {RTS_Component = 2},
+        ESPGameLuaEvent = {OnStationPuzzleEvent = 77, OnPublicTransitPlayerVehicleStateChanged = 78},
         FVector = V, FTransform = function() end, FHitResult = function() end,
-        FPlotActorInitParam = function() return {} end, FPreOrderPlotActorHandle = function() return {} end, FPlotActorBodyStateType = function() return {} end, FPlotAnimPlayBasicParam = function() return {} end,
       },
-      _SP = {GetWorld = function() return {} end, LoadManager = Files(config), PathUtil = PathUtil, CppEventCenter = {RegisterCppEvent = function() end}},
+      _SP = {GetWorld = function() return {} end, LoadManager = Files(config), PathUtil = PathUtil,
+        CppEventCenter = {RegisterCppEvent = function(_, event, object, callback) raise[event] = function(p) callback(object, p) end end}},
+    }
+    package.loaded["MoreLikeAAA_Seats"] = {
+      Aboard = function(hull, places) told[#told + 1] = (hull == tram.BodyMesh and "aboard " or "? ") .. #places end,
+      Ashore = function() told[#told + 1] = "ashore" end,
     }
     return require("MoreLikeAAA_Trams")
   end
   local Trams = Interior("TramDoors 0")
-  for _ = 1, 25 do Trams.Tick(1) end
+  for _ = 1, 3 do Trams.Tick(1) end
   assert(#tram.chairs == 4, #tram.chairs .. " chairs on 4 mounts")
   local first, third = tram.chairs[1].K2_SetRelativeLocation_[1], tram.chairs[3].K2_SetRelativeLocation_[1]
   assert(first.X == -72 and first.Y == -100 and third.Y == 100 and first.Z == 74, "chairs in the wall")
-  assert(spawned >= 2 and spawned <= 3 and #gone == 0, spawned .. " passengers instead of 2 to 3")
-  local taken = {}
-  for i = 1, #street do
-    local p = street[i]
-    assert(p.on == tram.BodyMesh and p.pose == "Sit", "passenger not seated in the tram")
-    assert(p.hidden == false and p.walks == false, "passenger hidden, or kept on the ground")
-    -- hips (5 behind and 50 above where they stand) 22 in front of the chair's origin and 57 up
-    assert(math.abs(p.at.X) == 72 + 27 or math.abs(p.at.X) == 72 - 27, "hips not on the seat: " .. p.at.X)
-    assert(math.abs(p.at.Y) == 100 and p.at.Z == 74 + 7, "hips not on the seat")
-    assert(not taken[p.at.X .. " " .. p.at.Y], "two on one seat")
-    taken[p.at.X .. " " .. p.at.Y] = true
-  end
-  -- Once all are seated, townspeople aren't looked for any more.
-  local looks, look = 0, UE.UGameplayStatics.GetAllActorsOfClass
-  UE.UGameplayStatics.GetAllActorsOfClass = function(w, c, out) looks = looks + (c == "SceneNPC" and 1 or 0) return look(w, c, out) end
-  for _ = 1, 4 do Trams.Tick(1) end
-  assert(looks == 0, "still looking for townspeople: " .. looks)
-  -- The tram is put away: they go, once, and new ones board when it is back; the chairs stay.
-  tram.bHidden = true
+  assert(not raise[77], "listening for arrivals although the doors are off")
+  raise[78](101)
+  raise[78](100)
+  assert(table.concat(told, ", ") == "ashore, aboard 4, ashore", "getting in and out: " .. table.concat(told, ", "))
+  Trams = Interior("TramDoors 0\nTramSeats 0")
   Trams.Tick(1)
-  Trams.Tick(1)
-  assert(#gone == spawned and not street[1].on and street[1].walks and next(ordered) and ordered[next(ordered)] == 0, "passengers left behind")
-  local before = spawned
-  tram.bHidden = false
-  Trams.Tick(1)
-  Trams.Tick(1)
-  assert(spawned > before and #tram.chairs == 4, "nobody boards again, or more chairs")
-  -- A tram the game destroys leaves nobody behind either.
-  tram.destroyed = true
-  tram = {bHidden = true, K2_GetActorLocation = tram.K2_GetActorLocation}
-  Trams.Tick(1)
-  assert(#gone == spawned, "passengers of a destroyed tram left behind")
-  -- People the game can't make yet are asked for again; when it never can, given up.
-  Trams = Interior("TramDoors 0")
-  refuse = 9
-  for _ = 1, 30 do Trams.Tick(0.2) end
-  assert(spawned >= 2, "gave up while people were still loading")
-  Trams = Interior("TramDoors 0")
-  refuse = math.huge
-  for _ = 1, 200 do Trams.Tick(0.2) end
-  local asked, ask = 0, UE.USPGameSystemManager.Get():GetGameSystem()
-  ask.AsyncSpawnSceneNPC = function() asked = asked + 1 return -1 end
-  for _ = 1, 10 do Trams.Tick(1) end
-  assert(asked == 0 and #gone == 0 and ordered[next(ordered)] == 0, "still asking for people who can't be made")
-  Trams = Interior("TramDoors 0\nTramPassengers 0")
-  Trams.Tick(1)
-  assert(#tram.chairs == 0 and spawned == 0, "furnished although turned off")
-  print("OK trams: doors open on arrival, that tram's only; chairs on the mounts, townspeople seated on some, taken away with the tram")
+  assert(#tram.chairs == 0 and not raise[78], "furnished although turned off")
+  package.loaded["MoreLikeAAA_Seats"] = nil
+  print("OK trams: doors open on arrival, that tram's only; chairs on the mounts, sittable while on board")
 end
 
 ---------------------------------------------------------------------------------------------

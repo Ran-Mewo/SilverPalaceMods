@@ -22,6 +22,10 @@ local CELL = 2000       -- cm: grid cell of the seat lookup
 local SAME = 50         -- cm: a placed seat this close to one of the game's own is that seat
 local REACH = 60        -- cm around a seat from which it can be sat on (any side: chairs stand at tables)
 local FIRST_ID = 2000000000 -- claim IDs from here on are this mod's (the game's are 9-digit)
+-- Chairs in a tram, from the chair's own place on it: where one stands when seated (as far in front of
+-- the cushion and below it as on the game's bench), and the box around it the prompt shows in.
+local STAND = {x = 71, y = 0, z = 0.5}
+local BOX = {x = 26, z = 110, dx = 71, dy = 96, dz = 150}
 local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
 local PHOTO = "/Module/CommonSubModule/SubModule_Photo/ModuleSystem/s_CSM_P_PhotoSystem" -- (written as the game requires it)
 local SCREENS = {LK_Key_Escape = 11801, LK_Key_F6 = 12901} -- keys and the screens they open: menu, photo mode
@@ -30,12 +34,15 @@ local system, map, template, grid, seats, meshes -- the claim system, the map an
 local official = {}                         -- seat index -> the game's own claim for that very seat
 local active, fresh = {}, {}                -- claim ID -> seat index while this mod's claim exists; those whose prop may still show
 local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
+local aboard, body = {}, nil                -- claim ID -> its chair's place on the tram you are in; the tram's body
+local lastID = FIRST_ID + 100000000         -- of a tram chair's claim: new ones each time you get in
+local rider                                 -- sitting in a tram: {pawn, place, off}
 local coming = {}                           -- claims to be added, one a frame (the game makes an actor for each)
 local nextLook, hooked, pause = 0, false, 0
 
 local function Log(format, ...)
   if Config.LOGGING then
-    Config.Log(LOG, string.format(format, ...))
+    Config.Log(LOG, os.date("%H:%M:%S ") .. string.format(format, ...))
   end
 end
 
@@ -52,6 +59,49 @@ local function Drop(id)
   end
 end
 
+-- A chair of the tram is where the tram is now: its claim is told.
+local function Place(id, data)
+  local at = body:K2_GetComponentToWorld()
+  local p = at:TransformPositionNoScale(aboard[id])
+  data.Position.x, data.Position.y, data.Position.z = p.X, p.Y, p.Z
+  data.Rotation.yaw = at.Rotation:ToRotator().Yaw
+end
+
+local function StandUp()
+  local pawn = rider and rider.pawn
+  if pawn and pawn:IsValid() then
+    local keep = UE.EDetachmentRule.KeepWorld
+    pawn:K2_DetachFromActor(keep, keep, keep)
+    Log("stood up in the tram; was moved off the seat by up to %.0f cm", rider.off)
+  end
+  rider = nil
+end
+
+-- Sitting in a tram, the character is part of it: it drives on meanwhile.
+local function SitDown(id)
+  local pawn, place = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0), aboard[id]
+  local up = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
+  rider = {pawn = pawn, off = 0, place = UE.FVector(place.X + STAND.x, place.Y + STAND.y, place.Z + STAND.z + up)}
+  local keep = UE.EAttachmentRule.KeepWorld
+  local on = pawn:K2_AttachToComponent(body, "None", keep, keep, keep, false)
+  pawn:K2_SetActorRelativeLocation(rider.place, false, UE.FHitResult(), true)
+  pawn:K2_SetActorRelativeRotation(UE.FRotator(0, 0, 0), false, UE.FHitResult(), true)
+  Log("sat down in the tram: %s", tostring(on))
+end
+
+-- Whatever else moves the character (the sitting animation, the ground they stood on) is undone.
+local function Ride()
+  if not (rider.pawn:IsValid() and body and body:IsValid()) then
+    return StandUp()
+  end
+  local at, place = UE.UKismetMathLibrary.InverseTransformLocation(body:K2_GetComponentToWorld(), rider.pawn:K2_GetActorLocation()), rider.place
+  local off = math.sqrt((at.X - place.X) ^ 2 + (at.Y - place.Y) ^ 2 + (at.Z - place.Z) ^ 2)
+  if off > 1 then
+    rider.off = math.max(rider.off, off)
+    rider.pawn:K2_SetActorRelativeLocation(place, false, UE.FHitResult(), true)
+  end
+end
+
 local function Hook()
   -- The game's chairs heal the party once seated and report each sit; this mod's seats don't.
   local B = require(CHAIR)
@@ -62,6 +112,13 @@ local function Hook()
       local State = owner.ParentSystem.ParentSubModule.SubModuleConfig.ClaimState
       if LastState == State.SittingDown and CurrentState == State.Seated then
         return self:BindSeatedKey() -- (all else the game does here is heal)
+      end
+      if aboard[owner.ID] and CurrentState == State.SittingDown then
+        Place(owner.ID, owner.InstanceData)
+        change(self, LastState, CurrentState)
+        return SitDown(owner.ID)
+      elseif rider and CurrentState == State.Standed then
+        StandUp()
       end
     end
     return change(self, LastState, CurrentState)
@@ -134,7 +191,7 @@ local function Setup()
       Drop(id)
     end
   end
-  system, map, grid, active, fresh, coming = sys, level, nil, {}, {}, {}
+  system, map, grid, active, fresh, coming, aboard = sys, level, nil, {}, {}, {}, {}
   if not sys then
     return false
   end
@@ -205,6 +262,19 @@ local function Claim(i)
   return data
 end
 
+-- A claim row for a chair of the tram you are in.
+local function TramClaim(id)
+  local V, Rot = _SP.BaseType.FVector, _SP.BaseType.FRotator
+  local data = {
+    ID = id, MapID = template.MapID, SourceType = template.SourceType, ClaimType = template.ClaimType,
+    InteractingEntityID = template.InteractingEntityID, Position = V:new(0, 0, 0), Rotation = Rot:new(0, 0, 0),
+    SlotCount = 1, SlotPosition1 = V:new(STAND.x, STAND.y, STAND.z), SlotRotation1 = Rot:new(0, 0, 0),
+    TriggerBoxPosition = V:new(BOX.x, 0, BOX.z), TriggerBoxRotation = Rot:new(0, 0, 0), TriggerBoxExtent = V:new(BOX.dx, BOX.dy, BOX.dz),
+  }
+  Place(id, data)
+  return data
+end
+
 -- The prop the chair entity spawns (the game's own bench) would stand in the real seat: hide it.
 -- True once it is hidden (or there is none to hide).
 local function Hide(id)
@@ -224,6 +294,11 @@ local function Hide(id)
       m:SetHiddenInGame(true, false)
       m:SetCollisionEnabled(UE.ECollisionEnabled.NoCollision)
     end
+    if aboard[id] then -- it rides along
+      local snap = UE.EAttachmentRule.SnapToTarget
+      actor:K2_AttachToComponent(body, "None", snap, snap, UE.EAttachmentRule.KeepWorld, false)
+      actor:K2_SetActorRelativeLocation(aboard[id], false, UE.FHitResult(), true)
+    end
     hidden[handle] = true
     return true
   end
@@ -236,9 +311,9 @@ local function Offered(i)
 end
 
 local function Add(id)
-  if active[id] then -- (not dropped meanwhile)
+  if active[id] or aboard[id] then -- (not dropped meanwhile)
     fresh[id] = true
-    system.ClaimRecords[id] = {ID = id, ClaimData = Claim(active[id]), InstanceState = UE.ESPLEInstancesState.Active, bDistanceCulled = false, Instance = nil}
+    system.ClaimRecords[id] = {ID = id, ClaimData = aboard[id] and TramClaim(id) or Claim(active[id]), InstanceState = UE.ESPLEInstancesState.Active, bDistanceCulled = false, Instance = nil}
     system.PendingList[id] = true
   end
 end
@@ -266,8 +341,36 @@ local function Look(here)
       dropped = dropped + 1
     end
   end
+  for id in pairs(aboard) do
+    fresh[id] = true
+    local record = system.ClaimRecords[id]
+    if record then
+      Place(id, record.ClaimData) -- (the game removes claims far from you)
+    end
+  end
   if added + dropped > 0 then
     Log("at (%.0f %.0f): %d seats added, %d removed", here.X, here.Y, added, dropped)
+  end
+end
+
+-- In a tram: its chairs (their places on its body) can be sat on until you get out.
+function S.Aboard(hull, places)
+  if not (grid and Config.Flag("Seats")) then
+    return
+  end
+  body = hull
+  for _, place in ipairs(places) do
+    lastID = lastID + 1
+    aboard[lastID] = place
+    coming[#coming + 1] = lastID
+  end
+end
+
+function S.Ashore()
+  StandUp()
+  for id in pairs(aboard) do
+    aboard[id], fresh[id] = nil, nil
+    Drop(id)
   end
 end
 
@@ -278,6 +381,9 @@ function S.Tick(dt)
   end
   pause = 0
   local ok, err = pcall(function()
+    if rider then
+      Ride()
+    end
     nextLook = nextLook - (dt or 0)
     if nextLook <= 0 then
       nextLook = LOOK

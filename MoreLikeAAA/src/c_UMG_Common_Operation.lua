@@ -100,10 +100,10 @@ if Config.LOGGING then
       took[#took + 1] = name .. " " .. ms
     end
   end
-  Stutter = function(dt) -- dt = how long the last frame took
+  Stutter = function(dt) -- dt = since the last tick (the game ticks its scripts every few frames)
     usual = usual or dt
     if dt > 0.03 and dt > 2 * usual then
-      Config.Log("Stutter.txt", string.format("%s: a frame of %.0f ms (usually %.0f), of it this mod: %s", os.date("%H:%M:%S"), dt * 1000,
+      Config.Log("Stutter.txt", string.format("%s: %.0f ms between two ticks (usually %.0f), this mod's scripts: %s", os.date("%H:%M:%S"), dt * 1000,
         usual * 1000, #took > 0 and table.concat(took, ", ") or "nothing"))
     end
     usual, took = usual + (dt - usual) * 0.05, {}
