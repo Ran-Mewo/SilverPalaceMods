@@ -36,7 +36,7 @@ local active, fresh = {}, {}                -- claim ID -> seat index while this
 local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
 local aboard, body = {}, nil                -- claim ID -> its chair's place on the tram you are in; the tram's body
 local lastID = FIRST_ID + 100000000         -- of a tram chair's claim: new ones each time you get in
-local rider                                 -- sitting in a tram: {pawn, place, off}
+local rider                                 -- the character sitting in a tram
 local coming = {}                           -- claims to be added, one a frame (the game makes an actor for each)
 local nextLook, hooked, pause = 0, false, 0
 
@@ -68,38 +68,22 @@ local function Place(id, data)
 end
 
 local function StandUp()
-  local pawn = rider and rider.pawn
-  if pawn and pawn:IsValid() then
-    local keep = UE.EDetachmentRule.KeepWorld
-    pawn:K2_DetachFromActor(keep, keep, keep)
-    Log("stood up in the tram; was moved off the seat by up to %.0f cm", rider.off)
-  end
+  local keep = UE.EDetachmentRule.KeepWorld
+  rider:K2_DetachFromActor(keep, keep, keep)
   rider = nil
+  Log("stood up in the tram")
 end
 
 -- Sitting in a tram, the character is part of it: it drives on meanwhile.
 local function SitDown(id)
   local pawn, place = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0), aboard[id]
   local up = pawn.CapsuleComponent:GetScaledCapsuleHalfHeight()
-  rider = {pawn = pawn, off = 0, place = UE.FVector(place.X + STAND.x, place.Y + STAND.y, place.Z + STAND.z + up)}
+  rider = pawn
   local keep = UE.EAttachmentRule.KeepWorld
   local on = pawn:K2_AttachToComponent(body, "None", keep, keep, keep, false)
-  pawn:K2_SetActorRelativeLocation(rider.place, false, UE.FHitResult(), true)
+  pawn:K2_SetActorRelativeLocation(UE.FVector(place.X + STAND.x, place.Y + STAND.y, place.Z + STAND.z + up), false, UE.FHitResult(), true)
   pawn:K2_SetActorRelativeRotation(UE.FRotator(0, 0, 0), false, UE.FHitResult(), true)
   Log("sat down in the tram: %s", tostring(on))
-end
-
--- Whatever else moves the character (the sitting animation, the ground they stood on) is undone.
-local function Ride()
-  if not (rider.pawn:IsValid() and body and body:IsValid()) then
-    return StandUp()
-  end
-  local at, place = UE.UKismetMathLibrary.InverseTransformLocation(body:K2_GetComponentToWorld(), rider.pawn:K2_GetActorLocation()), rider.place
-  local off = math.sqrt((at.X - place.X) ^ 2 + (at.Y - place.Y) ^ 2 + (at.Z - place.Z) ^ 2)
-  if off > 1 then
-    rider.off = math.max(rider.off, off)
-    rider.pawn:K2_SetActorRelativeLocation(place, false, UE.FHitResult(), true)
-  end
 end
 
 local function Hook()
@@ -191,7 +175,7 @@ local function Setup()
       Drop(id)
     end
   end
-  system, map, grid, active, fresh, coming, aboard = sys, level, nil, {}, {}, {}, {}
+  system, map, grid, active, fresh, coming, aboard, rider = sys, level, nil, {}, {}, {}, {}, nil
   if not sys then
     return false
   end
@@ -353,6 +337,11 @@ local function Look(here)
   end
 end
 
+-- Sitting in a tram?
+function S.Riding()
+  return rider ~= nil
+end
+
 -- In a tram: its chairs (their places on its body) can be sat on until you get out.
 function S.Aboard(hull, places)
   if not (grid and Config.Flag("Seats")) then
@@ -367,7 +356,6 @@ function S.Aboard(hull, places)
 end
 
 function S.Ashore()
-  StandUp()
   for id in pairs(aboard) do
     aboard[id], fresh[id] = nil, nil
     Drop(id)
@@ -381,9 +369,6 @@ function S.Tick(dt)
   end
   pause = 0
   local ok, err = pcall(function()
-    if rider then
-      Ride()
-    end
     nextLook = nextLook - (dt or 0)
     if nextLook <= 0 then
       nextLook = LOOK

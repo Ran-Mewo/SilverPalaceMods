@@ -971,17 +971,14 @@ do
     seat:OnInteractingObjectStateChange(0, 1)
     assert(chair.ClaimData.Position.y == 700, "sat down where the tram was")
     assert(pawn.on == hull and pawn.place.X == 271 and pawn.place.Y == -100 and pawn.place.Z == 74 + 0.5 + 90, "not on the seat")
-    tramAt.Y = 900 -- the character was left behind
-    Seats.Tick(0.016)
-    assert(pawn.at.Y == 900 + 271, "doesn't ride along")
+    assert(Seats.Riding(), "not known to be seated")
     seat:OnInteractingObjectStateChange(2, 3)
     assert(pawn.on == hull, "let go before standing")
     seat:OnInteractingObjectStateChange(3, 0)
-    assert(not pawn.on, "still attached after standing up")
-    -- Getting out removes the claims, and nothing holds on to the character.
-    seat:OnInteractingObjectStateChange(0, 1)
+    assert(not pawn.on and not Seats.Riding(), "still attached after standing up")
+    -- Getting out removes the claims.
     Seats.Ashore()
-    assert(not pawn.on and chair.InstanceState == 4 and system.ClaimRecords[id + 1].InstanceState == 4, "still on board after getting out")
+    assert(chair.InstanceState == 4 and system.ClaimRecords[id + 1].InstanceState == 4, "still on board after getting out")
     UE.UGameplayStatics.GetPlayerPawn = function() return {K2_GetActorLocation = function() return here end} end
   end
   -- 100 m away: the claim is handed back to the claim system to remove.
@@ -1081,7 +1078,7 @@ do
 
   -- The interior: a chair on each mount, sittable while on board.
   local function V(x, y, z) return {X = x, Y = y, Z = z} end
-  local tram, told, raise
+  local tram, told, raise, riding
   local function Interior(config)
     told, raise = {}, {}
     tram = {CanOpenTheDoor = false, chairs = {}, IsValid = function() return true end, K2_GetActorLocation = function() return V(1000, 0, 0) end}
@@ -1109,6 +1106,7 @@ do
     package.loaded["MoreLikeAAA_Seats"] = {
       Aboard = function(hull, places) told[#told + 1] = (hull == tram.BodyMesh and "aboard " or "? ") .. #places end,
       Ashore = function() told[#told + 1] = "ashore" end,
+      Riding = function() return riding end,
     }
     return require("MoreLikeAAA_Trams")
   end
@@ -1119,6 +1117,10 @@ do
   assert(first.X == -72 and first.Y == -100 and third.Y == 100 and first.Z == 74, "chairs in the wall")
   assert(not raise[77], "listening for arrivals although the doors are off")
   raise[78](101)
+  riding = true -- the game says "got out" of someone seated: they keep their seat
+  raise[78](100)
+  assert(#told == 2, "thrown off the seat")
+  riding = false
   raise[78](100)
   assert(table.concat(told, ", ") == "ashore, aboard 4, ashore", "getting in and out: " .. table.concat(told, ", "))
   Trams = Interior("TramDoors 0\nTramSeats 0")

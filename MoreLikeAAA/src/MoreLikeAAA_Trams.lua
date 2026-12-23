@@ -40,7 +40,7 @@ local chairs = {}  -- tram -> where its chairs are, on its body
 
 local function Log(format, ...)
   if Config.LOGGING then
-    Config.Log(LOG, string.format(format, ...))
+    Config.Log(LOG, os.date("%H:%M:%S ") .. string.format(format, ...))
   end
 end
 
@@ -170,6 +170,10 @@ local function Furnish()
 end
 
 local function Boarded(entered)
+  Log("got %s%s", entered and "in" or "out", Seats.Riding() and ", while seated: ignored" or "")
+  if Seats.Riding() then
+    return -- the game loses track of a seated character, who can't get out
+  end
   Seats.Ashore()
   if not entered then
     return
