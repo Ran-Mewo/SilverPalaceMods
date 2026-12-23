@@ -950,10 +950,19 @@ end
 -- 7. Trams: the game's arrival event opens the doors of the tram at that station.
 ---------------------------------------------------------------------------------------------
 do
-  local function Tram(x, speed)
-    return {CanOpenTheDoor = false, GetSpeed = function() return speed end, GetName = function() return "BP_TramBase_C" end,
-      K2_GetActorLocation = function() return {X = x, Y = 0, Z = 0} end}
+  local function Part()
+    return setmetatable({}, {__index = function(t, k) return function(_, ...) t[k .. "_"] = {...} end end})
   end
+  local function Tram(x, speed)
+    local t = {ramps = {}, SK_Railtrain_RailwayBus01_Door_A01 = Part(), BodyMesh = {GetCollisionProfileName = function() return "LevelBuilding" end}}
+    function t:IsValid() return true end
+    function t:GetTransform() return self end
+    function t:AddComponentByClass() self.ramps[#self.ramps + 1] = Part() return self.ramps[#self.ramps] end
+    for k, v in pairs({CanOpenTheDoor = false, GetSpeed = function() return speed end, GetName = function() return "BP_TramBase_C" end,
+      K2_GetActorLocation = function() return {X = x, Y = 0, Z = 0} end}) do t[k] = v end
+    return t
+  end
+  local signY = 450 -- where the station's sign is: right of the track
   local ARRIVE, DEPART = 2, 3
   local trams, listeners
   local function Start(config)
@@ -964,7 +973,11 @@ do
     Fresh{
       UE = {
         AActor = {}, APublicTransitActorBase = {StaticClass = function() return "Transit" end},
-        ESPGameLuaEvent = {OnStationPuzzleEvent = 77}, ETransitStationPuzzleEventType = {Arrive = ARRIVE},
+        ESPGameLuaEvent = {OnStationPuzzleEvent = 77}, ETransitStationPuzzleEventType = {Arrive = ARRIVE, Depart = DEPART},
+        UKismetMathLibrary = {InverseTransformLocation = function(_, at) return at end}, UStaticMeshComponent = {StaticClass = function() end},
+        ECollisionEnabled = {NoCollision = 0, QueryAndPhysics = 3}, EAttachmentRule = {SnapToTarget = 2}, EComponentMobility = {Movable = 2},
+        LoadObject = function(path) return path end, FHitResult = function() end, FTransform = function() end,
+        FVector = function(x, y, z) return {X = x, Y = y, Z = z} end, FRotator = function(p, y, r) return {Pitch = p, Yaw = y, Roll = r} end,
         TArray = function() local l = {} return {l = l, Num = function() return #l end, Get = function(_, i) return l[i] end} end,
         UGameplayStatics = {GetAllActorsOfClass = function(_, class, out) assert(class == "Transit") for i, t in ipairs(trams) do out.l[i] = t end end},
       },
@@ -972,7 +985,7 @@ do
         GetWorld = function() return {} end, LoadManager = Files(config), PathUtil = PathUtil,
         CppEventCenter = {RegisterCppEvent = function(_, event, object, callback) assert(event == 77) listeners[#listeners + 1] = function(p) callback(object, p) end end},
         ModuleManager = {GetSubModule = function() return {GetPuzzleInstance = function(_, id)
-          return id == 11113901 and {GetFirstPuzzleObjectLocation = function() return {x = 0, y = 0, z = 0} end} or nil
+          return id == 11113901 and {GetFirstPuzzleObjectLocation = function() return {x = 0, y = signY, z = 0} end} or nil
         end} end},
       },
     }
@@ -988,6 +1001,21 @@ do
   listeners[1](1111390100 + ARRIVE)
   assert(trams[3].CanOpenTheDoor == true and trams[3].StopTime == 5, "doors closed at the station")
   assert(not trams[2].CanOpenTheDoor and not trams[4].CanOpenTheDoor and trams[1].CanOpenTheDoor == nil, "wrong tram opened")
+  -- Walkable while open: the doors don't collide, the ramps (hidden, in front of both doorways) do.
+  local tram = trams[3]
+  local doors, ramps = tram.SK_Railtrain_RailwayBus01_Door_A01, tram.ramps
+  assert(doors.K2_SetRelativeRotation_[1].Yaw == 0 and doors.SetCollisionEnabled_[1] == 0, "doors in the way")
+  assert(#ramps == 2 and ramps[1].SetCollisionEnabled_[1] == 3 and ramps[2].SetHiddenInGame_[1] == true and ramps[1].K2_AttachToComponent_[1] == doors, "no ramps")
+  local place, tilt = ramps[2].K2_SetRelativeLocationAndRotation_[1], ramps[2].K2_SetRelativeLocationAndRotation_[2]
+  local s, c, half = math.sin(math.rad(tilt.Roll)), math.cos(math.rad(tilt.Roll)), ramps[2].SetRelativeScale3D_[1].Y * 50
+  local edge = {y = place.Y - half * c + 5 * s, z = place.Z + half * s + 5 * c} -- the ramp's upper edge
+  assert(place.X == -355 and math.abs(edge.y - 116) < 2 and math.abs(edge.z - 76) < 2, "ramp not at the floor's edge: " .. edge.y .. " " .. edge.z)
+  listeners[1](1111390100 + DEPART)
+  assert(doors.SetCollisionEnabled_[1] == 3 and ramps[1].SetCollisionEnabled_[1] == 0 and ramps[2].SetCollisionEnabled_[1] == 0, "open after leaving")
+  -- A platform on the left: the doors' part is turned around, with its ramps; no new ones.
+  signY = -450
+  listeners[1](1111390100 + ARRIVE)
+  assert(doors.K2_SetRelativeRotation_[1].Yaw == 180 and #tram.ramps == 2, "doors on the wrong side")
   Start("TramDoors 0\nTramPassengers 0")
   assert(#listeners == 0, "listening although turned off")
 
@@ -1005,7 +1033,7 @@ do
   end
   local function Interior(config)
     here, spawned, gone, cantSit = V(0, 0, 0), 0, {}, {}
-    street = {Person(1, "SK_D_Man_Master"), Person(2, "SK_D_Woman_Master"), Person(3, "SK_MyBarley")}
+    street = {Person(1, "SK_D_Man_Master"), Person(2, "SK_B_Woman_Master"), Person(3, "SK_MyBarley")}
     tram = {CanOpenTheDoor = false, chairs = {}, bHidden = false, IsValid = function(t) return not t.destroyed end, K2_GetActorLocation = function() return V(1000, 0, 0) end, GetTransform = function() return "here" end}
     local mounts = {Chair_01 = V(-72, -136, 74), Chair_02 = V(72, -136, 74), Chair_03 = V(-72, 136, 74), Chair_04 = V(72, 136, 74)}
     tram.BodyMesh = {DoesSocketExist = function(_, n) return mounts[n] ~= nil end, GetSocketTransform = function(_, n) return {Translation = mounts[n]} end,
@@ -1027,6 +1055,7 @@ do
         return 100 + spawned
       end,
       IsPlotActorActivated = function() return true end,
+      CheckPlotAssetPrepared = function() return true end,
       CheckIfBodyStateConfigured = function(_, h, pose) assert(pose.ID == "Sit") return not cantSit[kindOf[h]] end,
       PlotAnim_BodyState = function(_, h, pose) for _, p in ipairs(street) do if p.PlotHandle == h then p.pose = pose.ID end end end,
       CallRecycleSceneNPC = function(_, h) gone[#gone + 1] = h end,

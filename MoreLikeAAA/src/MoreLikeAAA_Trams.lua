@@ -4,7 +4,12 @@
 -- The game has it all, only not connected: its tram (BP_TramBase) has doors and steps that fold out
 -- while CanOpenTheDoor is set, and counts StopTime down to close them again just before it leaves;
 -- its stations announce every arrival to the arrival signs (OnStationPuzzleEvent). This passes the
--- arrival on to the tram.
+-- arrival on to the tram. Two things its doors can't do:
+--  * only those on the right are animated. All four doorways are alike, so at a platform on the left
+--    (where the station's sign hangs) the part with the doors is turned around first;
+--  * nobody fits through: each open leaf collides as a 72 cm thick capsule, and the floor is 76 cm
+--    above the platform. Until the tram departs the doors don't collide, and there are invisible
+--    ramps in front of the doorways.
 --
 -- Its interior was left unfinished as well: the tram has mounts for chairs along its walls but no
 -- chairs, and settings for 2-5 passengers but nobody to be one. The chairs are the cable car's
@@ -18,24 +23,37 @@ local LOG = "Trams.txt"
 local STOP = 5     -- s a tram stands at a station (every stop in the game's DT_TramRouteInfo)
 local NEAR = 3000  -- cm: the tram is this close to the station's sign (it is 14 m long)
 local SLOW = 100   -- cm/s: the one that arrived, not one passing by
+local DOORS = "SK_Railtrain_RailwayBus01_Door_A01" -- the tram's part with the doors and steps
+local CUBE = "/Engine/BasicShapes/Cube.Cube" -- 1 m
+-- A ramp, on the doors' part: from the edge of the floor (116 cm from the middle, 76 cm up) down to
+-- the platform 120 cm further out.
+local RAMP = {x = 355, y = 173, z = 30, roll = 35, size = {1.2, 1.46, 0.1}}
 
 local LOOK = 1      -- s between looks for trams that came or went (the game has no event for it; they show from 50 m)...
 local SEATING = 0.2 -- s: ...and while passengers are taking their seats
 local FAR = 8000    -- cm: passengers of trams further away than this are taken away (they are shown up to 50 m)
 local HIP = {X = 22, Z = 57} -- cm: where the hips of someone sitting are, from the chair's origin
 local CHAIR = "/Game/ArtRes/VehRes/SkyRail/Airbus/Default/Meshes/SM_SkyRail_Airbus_Chair_A01.SM_SkyRail_Airbus_Chair_A01"
+local PEOPLE = "^SK_[BD]_%a+_Master$" -- the skeletons ordinary townspeople share (named characters have their own)
 local VEHICLE = "/Game/LogicRes/DevelopGame/PublicTransit/Tram/DT_TramVehicle.DT_TramVehicle"
 
+local ramps = {}   -- tram -> its ramps
+local standing = {} -- station -> the tram there
 local center       -- the event center this mod listens to
 local manager      -- the game's manager of townspeople
 local wait = 0
 local inside = {}  -- tram -> {seats, people, boarded, waiting = how many aren't seated yet}
 local kinds, known = {}, {} -- kinds of townspeople seen (a list, and as a set: false = can't sit)
 local fewest, most  -- passengers of a tram
+local logged       -- the last line of the log
 
 local function Log(format, ...)
   if Config.LOGGING then
-    Config.Log(LOG, string.format(format, ...))
+    local line = string.format(format, ...)
+    if line ~= logged then
+      logged = line
+      Config.Log(LOG, line)
+    end
   end
 end
 
@@ -47,6 +65,34 @@ local function All(class)
   local found = UE.TArray(UE.AActor)
   UE.UGameplayStatics.GetAllActorsOfClass(_SP.GetWorld(), class.StaticClass(), found)
   return found
+end
+
+-- While its doors are open one can walk through them, up and down the ramps.
+local function Passable(tram, open)
+  local On, Off = UE.ECollisionEnabled.QueryAndPhysics, UE.ECollisionEnabled.NoCollision
+  local doors = tram[DOORS]
+  if not ramps[tram] then
+    for old in pairs(ramps) do
+      if not Valid(old) then ramps[old] = nil end
+    end
+    ramps[tram] = {}
+    local cube, snap = UE.LoadObject(CUBE), UE.EAttachmentRule.SnapToTarget
+    for i, x in ipairs({RAMP.x, -RAMP.x}) do
+      local ramp = tram:AddComponentByClass(UE.UStaticMeshComponent.StaticClass(), false, UE.FTransform(), false)
+      ramps[tram][i] = ramp
+      ramp:SetMobility(UE.EComponentMobility.Movable)
+      ramp:SetStaticMesh(cube)
+      ramp:SetHiddenInGame(true, false)
+      ramp:SetCollisionProfileName(tram.BodyMesh:GetCollisionProfileName())
+      ramp:K2_AttachToComponent(doors, "None", snap, snap, snap, false)
+      ramp:K2_SetRelativeLocationAndRotation(UE.FVector(x, RAMP.y, RAMP.z), UE.FRotator(0, 0, RAMP.roll), false, UE.FHitResult(), true)
+      ramp:SetRelativeScale3D(UE.FVector(table.unpack(RAMP.size)))
+    end
+  end
+  doors:SetCollisionEnabled(open and Off or On)
+  for _, ramp in ipairs(ramps[tram]) do
+    ramp:SetCollisionEnabled(open and On or Off)
+  end
 end
 
 local function Arrived(station)
@@ -66,15 +112,31 @@ local function Arrived(station)
     end
   end
   if tram then
+    local side = UE.UKismetMathLibrary.InverseTransformLocation(tram:GetTransform(), UE.FVector(sign.x, sign.y, sign.z)).Y
+    tram[DOORS]:K2_SetRelativeRotation(UE.FRotator(0, side < 0 and 180 or 0, 0), false, UE.FHitResult(), true)
+    standing[station] = tram
+    Passable(tram, true)
     tram.StopTime = STOP
     tram.CanOpenTheDoor = true
+    Log("arrival at station %d: doors open, sign %.0f cm to the right", station, side)
+  else
+    Log("arrival at station %d: no tram seen", station)
   end
-  Log("arrival at station %d: %s", station, tram and "doors open" or "no tram seen")
+end
+
+local function Departed(station)
+  local tram = standing[station]
+  standing[station] = nil
+  if Valid(tram) then
+    Passable(tram, false)
+  end
 end
 
 local function OnStation(_, event) -- station ID * 100 + what happens there
-  if event % 100 == UE.ETransitStationPuzzleEventType.Arrive then
-    local ok, err = pcall(Arrived, event // 100)
+  local Type, what = UE.ETransitStationPuzzleEventType, event % 100
+  local happens = what == Type.Arrive and Arrived or what == Type.Depart and Departed
+  if happens then
+    local ok, err = pcall(happens, event // 100)
     if not ok then
       Log("%s", tostring(err))
     end
@@ -102,10 +164,12 @@ end
 
 -- Kinds of townspeople standing around that could be passengers.
 local function Learn(townspeople)
+  local ordinary = 0
   for i = 1, townspeople:Num() do
     local actor = townspeople:Get(i)
     local model = actor.LeaderMesh and actor.LeaderMesh:GetSkeletalMeshAsset()
-    if model and model:GetName():find(Ragdoll.GENERIC) then
+    if model and model:GetName():find(PEOPLE) then
+      ordinary = ordinary + 1
       local kind = manager:GetObserveInfo(actor.PlotHandle).PlotTypeID
       if kind > 0 and known[kind] == nil then
         known[kind] = true
@@ -113,6 +177,7 @@ local function Learn(townspeople)
       end
     end
   end
+  Log("%d townspeople around, %d ordinary: %d kinds known", townspeople:Num(), ordinary, #kinds)
 end
 
 local function Leave(person)
@@ -157,6 +222,11 @@ local function Sit(person, tram, townspeople)
       if townspeople:Get(i).PlotHandle == person.handle then person.actor = townspeople:Get(i) end
     end
     if not person.actor or not manager:IsPlotActorActivated(person.handle) then
+      person.looks = (person.looks or 0) + 1
+      if person.looks == 25 then
+        Log("kind %d (handle %s) still not made: %s, assets %s", person.kind, tostring(person.handle),
+          person.actor and "inactive" or "no actor", tostring(manager:CheckPlotAssetPrepared(person.handle)))
+      end
       person.actor = nil
       return nil -- still being made
     end
@@ -255,7 +325,7 @@ function T.Tick(dt)
     wait = not ok and 2 or seating and SEATING or LOOK
     if not ok then -- something unexpected (a map loading...): wait a moment, then carry on
       Log("paused for 2 s: %s", tostring(seating))
-    elseif started and os.clock() - started > 0.001 then
+    elseif started and os.clock() - started > 0.005 then
       Log("a look took %.0f ms", (os.clock() - started) * 1000)
     end
   end

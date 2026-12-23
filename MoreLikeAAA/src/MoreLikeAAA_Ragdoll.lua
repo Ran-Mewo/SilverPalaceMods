@@ -40,7 +40,7 @@ local MOVED = 50          -- cm a body moves between two looks to count as pushe
 local KICK_AGAIN = 0.8    -- s before a body on the ground can be kicked along again
 local KICK_STRENGTH = 0.6 -- of a first hit
 local FAST_MEMORY = 0.3   -- s the horse's top speed counts for
-R.GENERIC = "^SK_D_"      -- the shared townsfolk models
+local GENERIC = "^SK_D_"  -- the shared townsfolk models
 
 local clock, nextScan = 0, 0
 local hit = HITS.horse                   -- what you ride now
@@ -120,7 +120,7 @@ local function Rig(actor, class)
     local m = comps:Get(i)
     local asset = m:GetSkeletalMeshAsset()
     local name = asset and asset:GetName() or ""
-    generic = generic or name:find(R.GENERIC) ~= nil
+    generic = generic or name:find(GENERIC) ~= nil
     if not leader and m:GetName() == "LeaderMesh" then
       leader = m
     end
