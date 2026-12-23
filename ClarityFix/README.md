@@ -31,6 +31,8 @@ changes. A pak mod can't do this, so it is run once, with the game closed:
 
 `powershell -ExecutionPolicy Bypass -File Latest-DLSS.ps1 [-Preset D|E|F] [-Undo]`
 
+With `-Check` (game running, in the world) it only shows which DLSS files the game has loaded: its own or the driver's.
+
 The driver's model takes priority over the one in `ClarityFix.txt`; leave that at 5.
 
 ## Install
