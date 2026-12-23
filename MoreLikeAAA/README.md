@@ -95,8 +95,8 @@ Trams: the game's tram blueprint has working doors, folding steps and a countdow
 nothing opens them. `MoreLikeAAA_Trams` listens to the arrivals the game announces to its station
 signs and opens the doors of the tram that arrived. Inside, the tram has mounts for chairs and a
 passenger count (2 to 5) but neither chairs nor passengers were ever set up: the mod puts the cable
-car's chairs on the mounts and has the game's own townspeople manager make, seat and take away people
-of the kinds seen standing around.
+car's chairs on the mounts and has the game's own townspeople manager make, seat and take away random
+ordinary people from its table of them.
 
 `MoreLikeAAA_Config` holds the settings, the debug logs (off) and the hook helper. Cost per frame: a few
 comparisons on foot (once a second, a look at the seats in the 3 x 3 grid cells around you); while riding, one look at the player's position plus arithmetic, and every

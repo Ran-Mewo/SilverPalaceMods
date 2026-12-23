@@ -13,8 +13,8 @@
 --
 -- Its interior was left unfinished as well: the tram has mounts for chairs along its walls but no
 -- chairs, and settings for 2-5 passengers but nobody to be one. The chairs are the cable car's
--- (whose mounts are laid out alike). The passengers are townspeople of the kinds standing around,
--- made, seated and taken away again by the game's own manager of them (USPPlotActorManagerSystem).
+-- (whose mounts are laid out alike). The passengers are random ordinary townspeople, made,
+-- seated and taken away again by the game's own manager of them (USPPlotActorManagerSystem).
 local Config = require("MoreLikeAAA_Config")
 local Ragdoll = require("MoreLikeAAA_Ragdoll")
 local T = {}
@@ -34,7 +34,13 @@ local SEATING = 0.2 -- s: ...and while passengers are taking their seats
 local FAR = 8000    -- cm: passengers of trams further away than this are taken away (they are shown up to 50 m)
 local HIP = {X = 22, Z = 57} -- cm: where the hips of someone sitting are, from the chair's origin
 local CHAIR = "/Game/ArtRes/VehRes/SkyRail/Airbus/Default/Meshes/SM_SkyRail_Airbus_Chair_A01.SM_SkyRail_Airbus_Chair_A01"
-local PEOPLE = "^SK_[BD]_%a+_Master$" -- the skeletons ordinary townspeople share (named characters have their own)
+local TRIES = 50    -- looks after which someone who still isn't there is given up
+local NAME = "MoreLikeAAA" -- what the game's manager knows this mod by
+local PEOPLE = "/Game/LogicRes/DevelopGame/Plot/DT_PlotAvatar_SceneNPC.DT_PlotAvatar_SceneNPC"
+-- Their looks are named by who they are and their number, which is also their kind: Man_93200005.
+-- 931..937: men, women, boys... all with a sitting pose (the simpler ones, 951..957, only stand).
+local LOOK_OF = "PDA_PlotActor_Avatar_(%a+)_(93[1-7]00%d%d%d)"
+local ORDINARY = {Man = true, Woman = true, YoungMan = true, YoungWoman = true, Boy = true, Girl = true, Child = true}
 local VEHICLE = "/Game/LogicRes/DevelopGame/PublicTransit/Tram/DT_TramVehicle.DT_TramVehicle"
 
 local ramps = {}   -- tram -> its ramps
@@ -43,7 +49,7 @@ local center       -- the event center this mod listens to
 local manager      -- the game's manager of townspeople
 local wait = 0
 local inside = {}  -- tram -> {seats, people, boarded, waiting = how many aren't seated yet}
-local kinds, known = {}, {} -- kinds of townspeople seen (a list, and as a set: false = can't sit)
+local kinds        -- the kinds of townspeople that ride trams
 local fewest, most  -- passengers of a tram
 local logged       -- the last line of the log
 
@@ -162,31 +168,35 @@ local function Furnish(tram, seats)
   Log("%d chairs put in", #seats)
 end
 
--- Kinds of townspeople standing around that could be passengers.
-local function Learn(townspeople)
-  local ordinary = 0
-  for i = 1, townspeople:Num() do
-    local actor = townspeople:Get(i)
-    local model = actor.LeaderMesh and actor.LeaderMesh:GetSkeletalMeshAsset()
-    if model and model:GetName():find(PEOPLE) then
-      ordinary = ordinary + 1
-      local kind = manager:GetObserveInfo(actor.PlotHandle).PlotTypeID
-      if kind > 0 and known[kind] == nil then
-        known[kind] = true
-        kinds[#kinds + 1] = kind
-      end
+-- The kinds of ordinary townspeople, from the game's table of them, and how many ride a tram, from
+-- its table of vehicles.
+local function Read()
+  local Table = UE.UDataTableFunctionLibrary
+  kinds = {}
+  for _, look in ipairs(Table.GetDataTableColumnAsString(UE.LoadObject(PEOPLE), "AvatarMeshAsset"):ToTable()) do
+    local who, kind = look:match(LOOK_OF)
+    if ORDINARY[who] then
+      kinds[#kinds + 1] = tonumber(kind)
     end
   end
-  Log("%d townspeople around, %d ordinary: %d kinds known", townspeople:Num(), ordinary, #kinds)
+  local vehicles = UE.LoadObject(VEHICLE)
+  local row = vehicles.RowStruct()
+  Table.GetDataTableRowFromName(vehicles, Table.GetDataTableRowNames(vehicles, nil):ToTable()[1], row)
+  fewest, most = row.MinPassengerCount, row.MaxPassengerCount
+  Log("%d kinds of townspeople, %d to %d passengers", #kinds, fewest, most)
 end
 
 local function Leave(person)
+  local System = UE.EPlotActorCallerType.System
   if Valid(person.actor) then
     local keep = UE.EDetachmentRule.KeepWorld
     person.actor:K2_DetachFromActor(keep, keep, keep) -- (the game uses them again elsewhere)
     Ragdoll.Spare(person.actor, nil)
   end
-  manager:CallRecycleSceneNPC(person.handle, UE.EPlotActorCallerType.System)
+  if person.handle >= 0 then
+    manager:CallRecycleSceneNPC(person.handle, System)
+  end
+  manager:TryAbandonSceneNPC(person.kind, NAME, System)
 end
 
 local function Empty(rec)
@@ -197,55 +207,48 @@ local function Empty(rec)
 end
 
 -- As many random people as the game's settings say, on random seats.
-local function Board(tram, rec)
-  if not fewest then
-    local vehicles = UE.LoadObject(VEHICLE)
-    local row = vehicles.RowStruct()
-    UE.UDataTableFunctionLibrary.GetDataTableRowFromName(vehicles, UE.UDataTableFunctionLibrary.GetDataTableRowNames(vehicles, nil):ToTable()[1], row)
-    fewest, most = row.MinPassengerCount, row.MaxPassengerCount
-  end
+local function Board(rec)
   local free = {table.unpack(rec.seats)}
   for _ = 1, math.min(math.random(fewest, most), #free) do
-    local kind = kinds[math.random(#kinds)]
-    local handle = manager:AsyncSpawnSceneNPC(kind, tram:GetTransform(), UE.EPlotActorCallerType.System, UE.FPlotActorInitParam())
-    rec.people[#rec.people + 1] = {handle = handle, kind = kind, seat = table.remove(free, math.random(#free))}
+    local order = UE.FPreOrderPlotActorHandle() -- (the game only makes people whose looks and poses are ordered first)
+    order.PlotTypeID = kinds[math.random(#kinds)]
+    order.bLoadAll = true
+    manager:PreOrderSceneNPCWithOption(NAME, order, UE.EPlotActorCallerType.System)
+    rec.people[#rec.people + 1] = {kind = order.PlotTypeID, handle = -1, looks = 0, seat = table.remove(free, math.random(#free))}
   end
   rec.boarded, rec.waiting = true, #rec.people
-  Log("%d passengers, of %d kinds", #rec.people, #kinds)
 end
 
--- One step of taking a seat, once the game has made the person: true when seated, false if they can't sit.
-local function Sit(person, tram, townspeople)
+local function Actor(handle)
+  local townspeople = All(UE.ASceneNPCActor)
+  for i = 1, townspeople:Num() do
+    if townspeople:Get(i).PlotHandle == handle then
+      return townspeople:Get(i)
+    end
+  end
+end
+
+-- One step of taking a seat: true when seated, false if it doesn't work out, nil to be continued.
+local function Sit(person, tram)
   local hull = tram.BodyMesh
-  if not person.actor then
-    for i = 1, townspeople:Num() do
-      if townspeople:Get(i).PlotHandle == person.handle then person.actor = townspeople:Get(i) end
+  if person.handle < 0 then
+    local param = UE.FPlotActorInitParam()
+    param.PlotLabel = NAME
+    person.handle = manager:AsyncSpawnSceneNPC(person.kind, tram:GetTransform(), UE.EPlotActorCallerType.System, param)
+  elseif not person.actor then
+    local actor = manager:IsPlotActorActivated(person.handle) and Actor(person.handle)
+    if actor then
+      person.actor = actor
+      Ragdoll.Spare(actor, false) -- (nobody is knocked out of a tram)
+      local pose, play = UE.FPlotActorBodyStateType(), UE.FPlotAnimPlayBasicParam()
+      pose.ID, play.PlayRate = "Sit", 1
+      local sits = manager:PlotAnim_BodyState(person.handle, pose, play)
+      local snap = UE.EAttachmentRule.SnapToTarget
+      actor:K2_AttachToComponent(hull, "None", snap, snap, UE.EAttachmentRule.KeepRelative, false)
+      actor:K2_SetActorRelativeLocation(person.seat, false, UE.FHitResult(), true)
+      Log("kind %d made (handle %d), sits: %s", person.kind, person.handle, tostring(sits))
+      return nil
     end
-    if not person.actor or not manager:IsPlotActorActivated(person.handle) then
-      person.looks = (person.looks or 0) + 1
-      if person.looks == 25 then
-        Log("kind %d (handle %s) still not made: %s, assets %s", person.kind, tostring(person.handle),
-          person.actor and "inactive" or "no actor", tostring(manager:CheckPlotAssetPrepared(person.handle)))
-      end
-      person.actor = nil
-      return nil -- still being made
-    end
-    local pose = UE.FPlotActorBodyStateType()
-    pose.ID = "Sit"
-    if not manager:CheckIfBodyStateConfigured(person.handle, pose) then
-      known[person.kind] = false
-      for i, kind in ipairs(kinds) do
-        if kind == person.kind then table.remove(kinds, i) break end
-      end
-      return false
-    end
-    local play = UE.FPlotAnimPlayBasicParam()
-    play.PlayRate = 1
-    manager:PlotAnim_BodyState(person.handle, pose, play)
-    Ragdoll.Spare(person.actor, false) -- (nobody is knocked out of a tram)
-    local snap = UE.EAttachmentRule.SnapToTarget
-    person.actor:K2_AttachToComponent(hull, "None", snap, snap, UE.EAttachmentRule.KeepRelative, false)
-    person.actor:K2_SetActorRelativeLocation(person.seat, false, UE.FHitResult(), true)
   elseif person.actor:WasRecentlyRendered(0.1) then
     -- Everyone sits differently: moved so that their hips are on the seat. (Unseen, they aren't animated.)
     local hips = UE.UKismetMathLibrary.InverseTransformLocation(hull:K2_GetComponentToWorld(), person.actor.LeaderMesh:GetSocketLocation("pelvis"))
@@ -253,6 +256,11 @@ local function Sit(person, tram, townspeople)
     person.actor:K2_SetActorRelativeLocation(UE.FVector(2 * s.X + HIP.X - hips.X, 2 * s.Y - hips.Y, 2 * s.Z + HIP.Z - hips.Z), false, UE.FHitResult(), true)
     Log("kind %d seated, moved by (%.0f %.0f %.0f)", person.kind, s.X + HIP.X - hips.X, s.Y - hips.Y, s.Z + HIP.Z - hips.Z)
     return true
+  end
+  person.looks = person.looks + (person.actor and 0 or 1)
+  if person.looks > TRIES then
+    Log("kind %d not made: handle %d", person.kind, person.handle)
+    return false
   end
 end
 
@@ -272,7 +280,10 @@ local function Interiors()
       Empty(rec)
     end
   end
-  local townspeople, seating
+  if not kinds then
+    Read()
+  end
+  local seating
   local trams = All(UE.APublicTransitActorBase)
   for i = 1, trams:Num() do
     local tram = trams:Get(i)
@@ -290,17 +301,13 @@ local function Interiors()
           Furnish(tram, rec.seats)
         end
         if not rec.boarded or rec.waiting > 0 then -- (once all are seated there is nothing more to do)
-          townspeople = townspeople or All(UE.ASceneNPCActor)
           if not rec.boarded then
-            Learn(townspeople)
-            if #kinds > 0 then
-              Board(tram, rec)
-            end
+            Board(rec)
           end
           for k = #rec.people, 1, -1 do
             local person = rec.people[k]
             if not person.seated then
-              person.seated = Sit(person, tram, townspeople)
+              person.seated = Sit(person, tram)
               if person.seated ~= nil then
                 rec.waiting = rec.waiting - 1
               end
@@ -309,7 +316,7 @@ local function Interiors()
               end
             end
           end
-          seating = seating or rec.boarded and rec.waiting > 0
+          seating = seating or rec.waiting > 0
         end
       end
     end
