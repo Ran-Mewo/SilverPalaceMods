@@ -960,7 +960,7 @@ do
     UE.UGameplayStatics.GetWorldDeltaSeconds = function() return 0.2 end
     UE.UKismetMathLibrary.VLerp = function(a, b, t) return {X = a.X + (b.X - a.X) * t, Y = a.Y + (b.Y - a.Y) * t, Z = a.Z + (b.Z - a.Z) * t} end
     UE.UKismetMathLibrary.RLerp = function(_, b) return b end
-    pawn.CapsuleComponent = {GetScaledCapsuleHalfHeight = function() return 90 end}
+    pawn.CapsuleComponent = {GetScaledCapsuleHalfHeight = function() return 90 end, GetScaledCapsuleRadius = function() return 35 end}
     pawn.K2_GetActorLocation = function() return pawn.at end
     UE.UGameplayStatics.GetPlayerPawn = function() return pawn end
     Seats.Aboard(hull, {{X = 200, Y = -100, Z = 74}, {X = 200, Y = 100, Z = 74}})
@@ -1003,6 +1003,9 @@ do
     seat:OnInteractingObjectStateChange(2, 3)
     assert(pawn.on == hull and frame, "let go before standing")
     pawn.montage = exit
+    frame()
+    frame()
+    pawn.place = {X = 1200, Y = -100, Z = 0} -- the game moved the character just now
     seat:OnInteractingObjectStateChange(3, 0)
     tramAt.Y = 1200
     pawn.at = {X = 0, Y = 0, Z = 0}
@@ -1010,6 +1013,7 @@ do
     assert(pawn.on == hull and pawn.at.Y == 1200 + 271, "let go while still standing up")
     pawn.montage = nil
     frame()
+    assert(pawn.place.X == 271 and pawn.place.Y == -24, "left between the chairs, where one is stuck")
     assert(not pawn.on and not frame, "still attached after standing up")
     -- Getting out removes the claims, and nothing holds on to the character.
     seat:OnInteractingObjectStateChange(0, 1)

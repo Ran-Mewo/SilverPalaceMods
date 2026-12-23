@@ -26,7 +26,8 @@ local FIRST_ID = 2000000000 -- claim IDs from here on are this mod's (the game's
 -- the cushion and below it as on the game's bench), and the box around it the prompt shows in.
 local STAND = {x = 71, y = 0, z = 0.5}
 local BOX = {x = 26, z = 110, dx = 71, dy = 96, dz = 150}
-local EASE = 0.3         -- s from where one stood to one's place in front of the chair
+local EASE = 0.4         -- s to get to one's place in front of the chair, and from there to the aisle
+local HALF = 36          -- cm: half a chair's width (between the chairs one would be stuck: 60 cm of room)
 local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
 local PHOTO = "/Module/CommonSubModule/SubModule_Photo/ModuleSystem/s_CSM_P_PhotoSystem" -- (written as the game requires it)
 local SCREENS = {LK_Key_Escape = 11801, LK_Key_F6 = 12901} -- keys and the screens they open: menu, photo mode
@@ -37,9 +38,9 @@ local active, fresh = {}, {}                -- claim ID -> seat index while this
 local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
 local aboard, body = {}, nil                -- claim ID -> its chair's place on the tram you are in; the tram's body
 local lastID = FIRST_ID + 100000000         -- of a tram chair's claim: new ones each time you get in
-local rider, place, holding                 -- the character sitting in a tram, where on it, and the timer that holds them there
+local rider, place, aisle                   -- the character sitting in a tram, where on it, and where they step out to
+local holding, glide, held                  -- the timer that keeps them there, what it does each frame, and where that was last
 local leaving                               -- the animation of them standing up, once the chair is done with them
-local moved = 0                              -- (for the log) the furthest the game moved them while held, cm
 local coming = {}                           -- claims to be added, one a frame (the game makes an actor for each)
 local nextLook, hooked, pause = 0, false, 0
 
@@ -71,39 +72,37 @@ local function Place(id, data)
 end
 
 -- The game moves a character who sits down or stands up to where the seat was in the world, and the
--- tram drives on: each frame until that is over, they are put back in their place on it. A timer of
--- the engine does it: those run once everything has moved, right before the frame is drawn.
+-- tram drives on: each frame until that is over, they are put back in their place on it (gliding to
+-- a new one). A timer of the engine does it: those run once everything has moved, right before the
+-- frame is drawn.
 local StandUp
-local function Hold(on)
-  local System, Math = UE.UKismetSystemLibrary, UE.UKismetMathLibrary
-  if on and not holding then
-    local root = rider:K2_GetRootComponent()
-    local at, yaw = root.RelativeLocation, root.RelativeRotation.Yaw
-    local from, turned, none = UE.FVector(at.X, at.Y, at.Z), UE.FRotator(0, yaw, 0), UE.FRotator(0, 0, 0)
-    local time, last = 0, from
-    holding = System.K2_SetTimerDelegate({rider, function()
-      if leaving and rider:GetCurrentMontage() ~= leaving then
-        return StandUp()
-      end
-      if Config.LOGGING then
-        local now = root.RelativeLocation
-        moved = math.max(moved, math.abs(now.X - last.X), math.abs(now.Y - last.Y))
-      end
-      time = time + UE.UGameplayStatics.GetWorldDeltaSeconds(rider)
-      local part = math.min(time / EASE, 1)
-      last = Math.VLerp(from, place, part)
-      root:K2_SetRelativeLocationAndRotation(last, Math.RLerp(turned, none, part, true), false, UE.FHitResult(), true)
-    end}, 0.001, true, true, 0, 0)
-  elseif holding and not on then
-    System.K2_ClearTimerHandle(_SP.GetWorld(), holding)
+local function Hold(to)
+  local Math, root = UE.UKismetMathLibrary, rider:K2_GetRootComponent()
+  local at, turned, ahead = holding and held or root.RelativeLocation, UE.FRotator(0, root.RelativeRotation.Yaw, 0), UE.FRotator(0, 0, 0)
+  local from, time = UE.FVector(at.X, at.Y, at.Z), 0
+  glide = function()
+    time = time + UE.UGameplayStatics.GetWorldDeltaSeconds(rider)
+    local part = math.min(time / EASE, 1)
+    held = Math.VLerp(from, to, part)
+    root:K2_SetRelativeLocationAndRotation(held, Math.RLerp(turned, ahead, part, true), false, UE.FHitResult(), true)
+    return part == 1
+  end
+  holding = holding or UE.UKismetSystemLibrary.K2_SetTimerDelegate({rider, function()
+    if glide() and leaving and rider:GetCurrentMontage() ~= leaving then
+      StandUp()
+    end
+  end}, 0.001, true, true, 0, 0)
+end
+
+local function Release()
+  if holding then
+    UE.UKismetSystemLibrary.K2_ClearTimerHandle(_SP.GetWorld(), holding)
     holding = nil
-    Log("held in place; the game had moved them up to %.0f cm in a frame", moved)
-    moved = 0
   end
 end
 
 function StandUp()
-  Hold(false)
+  Release()
   local keep = UE.EDetachmentRule.KeepWorld
   rider:K2_DetachFromActor(keep, keep, keep)
   rider, leaving = nil, nil
@@ -116,9 +115,11 @@ local function SitDown(id)
   leaving = nil
   rider = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0)
   place = UE.FVector(chair.X + STAND.x, chair.Y + STAND.y, chair.Z + STAND.z + rider.CapsuleComponent:GetScaledCapsuleHalfHeight())
+  local side = math.abs(chair.Y) - HALF - rider.CapsuleComponent:GetScaledCapsuleRadius() - 5
+  aisle = UE.FVector(place.X, chair.Y > 0 and side or -side, place.Z + 2)
   local keep = UE.EAttachmentRule.KeepWorld
   local on = rider:K2_AttachToComponent(body, "None", keep, keep, keep, false)
-  Hold(true)
+  Hold(place)
   Log("sat down in the tram: %s", tostring(on))
 end
 
@@ -131,9 +132,9 @@ local function Hook()
     if owner and Ours(owner.ID) then
       local State = owner.ParentSystem.ParentSubModule.SubModuleConfig.ClaimState
       if rider and LastState == State.SittingDown then
-        Hold(false)
+        Release()
       elseif rider and CurrentState == State.StandingUp then
-        Hold(true)
+        Hold(place)
       end
       if LastState == State.SittingDown and CurrentState == State.Seated then
         return self:BindSeatedKey() -- (all else the game does here is heal)
@@ -143,11 +144,8 @@ local function Hook()
         change(self, LastState, CurrentState)
         return SitDown(owner.ID)
       elseif rider and LastState == State.StandingUp then -- (a seat just added starts as Standed too)
-        leaving = rider:GetCurrentMontage() -- (goes on for 1.6 s more, in which the tram wouldn't carry them)
-        Log("the chair is done, still playing: %s", leaving and leaving:GetName() or "nothing")
-        if not leaving then
-          StandUp()
-        end
+        leaving = rider:GetCurrentMontage() or true -- (goes on for 1.6 s more, in which the tram wouldn't carry them)
+        Hold(aisle)
       end
     end
     return change(self, LastState, CurrentState)
@@ -220,7 +218,7 @@ local function Setup()
       Drop(id)
     end
   end
-  Hold(false)
+  Release()
   system, map, grid, active, fresh, coming, aboard, rider, leaving = sys, level, nil, {}, {}, {}, {}, nil, nil
   if not sys then
     return false
