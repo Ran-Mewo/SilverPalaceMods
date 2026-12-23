@@ -6,7 +6,8 @@
 -- The body is a copy: the game hides the real character as it switches to the next and needs it
 -- intact to revive it, so that one is only made invisible while its copy falls. The copy plays the
 -- same death animation from the same moment for two frames, to be in the same pose, and then goes
--- limp. It is only there to be seen: it lies on the ground, but nobody bumps into it or hits it.
+-- limp. Once the next one takes over it can be pushed around like any body on the ground; attacks and
+-- the camera pass through it.
 -- Heroes' own physics assets are six loose parts for cloth and hair; the copy gets the one of the
 -- game's basic bodies (same bones) that is closest in size.
 local Config = require("MoreLikeAAA_Config")
@@ -125,7 +126,7 @@ local function Fall(body)
   for _, channel in ipairs({Channel.ECC_WorldStatic, Channel.ECC_WorldDynamic, Channel.ECC_PhysicsBody}) do
     m:SetCollisionResponseToChannel(channel, Response.ECR_Block)
   end
-  m:SetCollisionEnabled(UE.ECollisionEnabled.PhysicsOnly)
+  m:SetCollisionEnabled(UE.ECollisionEnabled.QueryAndPhysics)
   m:SetAllBodiesSimulatePhysics(true)
   m:SetSimulatePhysics(true)
   m:WakeAllRigidBodies()
@@ -178,6 +179,11 @@ local function Step()
     elseif body.pose then
       body.pose = body.pose > 0 and body.pose - 1 or nil
       if not body.pose then Fall(body) end
+    elseif back and not body.solid then -- (not before: the one who died still stands in it)
+      body.solid = true
+      for _, channel in ipairs({UE.ECollisionChannel.ECC_Pawn, UE.ECollisionChannel.ECC_Vehicle}) do
+        body.mesh:SetCollisionResponseToChannel(channel, UE.ECollisionResponse.ECR_Block)
+      end
     end
   end
 end

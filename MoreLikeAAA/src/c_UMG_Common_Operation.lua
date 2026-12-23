@@ -86,15 +86,40 @@ Config.After(C, "UpdateOperation", Rows())
 Config.After(C, "OnShow", Rows(true))
 Config.After(C, "OnHidden", Rows(false))
 
+-- Runs a module's tick. With logs on, frames that take much longer than those before are logged in
+-- Stutter.txt, with what each module took of them.
+local Run = function(_, tick, ...) tick(...) end
+local Stutter = function() end
+if Config.LOGGING then
+  local usual, took = nil, {}
+  Run = function(name, tick, ...)
+    local started = os.clock()
+    tick(...)
+    local ms = math.floor((os.clock() - started) * 1000 + 0.5)
+    if ms > 0 then
+      took[#took + 1] = name .. " " .. ms
+    end
+  end
+  Stutter = function(dt) -- dt = how long the last frame took
+    usual = usual or dt
+    if dt > 0.03 and dt > 2 * usual then
+      Config.Log("Stutter.txt", string.format("%s: a frame of %.0f ms (usually %.0f), of it this mod: %s", os.date("%H:%M:%S"), dt * 1000,
+        usual * 1000, #took > 0 and table.concat(took, ", ") or "nothing"))
+    end
+    usual, took = usual + (dt - usual) * 0.05, {}
+  end
+end
+
 Config.After(C, "OnCoreTick", function(self, DeltaTime)
+  Stutter(DeltaTime)
   local roles = self.RoleManagerModule
-  Ragdoll.Tick(DeltaTime, self.bInRide and "horse" or roles and roles:GetCurrentCharacterID() == MORGANE and "wheelchair" or nil)
-  Fallen.Tick(DeltaTime)
-  Prompt.Tick()
-  Seats.Tick(DeltaTime)
-  Trams.Tick(DeltaTime)
+  Run("Ragdoll", Ragdoll.Tick, DeltaTime, self.bInRide and "horse" or roles and roles:GetCurrentCharacterID() == MORGANE and "wheelchair" or nil)
+  Run("Fallen", Fallen.Tick, DeltaTime)
+  Run("Prompt", Prompt.Tick)
+  Run("Seats", Seats.Tick, DeltaTime)
+  Run("Trams", Trams.Tick, DeltaTime)
   if Config.LOGGING then
-    Config.Flush()
+    Run("writing logs", Config.Flush)
   end
 end)
 

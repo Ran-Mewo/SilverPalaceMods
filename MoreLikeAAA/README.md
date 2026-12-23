@@ -20,8 +20,8 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
   the walking crowd (those are not real characters: nothing to ragdoll), named characters you can
   talk to, companions or enemies.
 - **Fallen party members stay**: someone who dies in a fight drops as a ragdoll and stays lying on the
-  field when the next one takes over, until they are back or you are far away. Only to be seen: a
-  body is in nobody's way and changes nothing in the fight.
+  field when the next one takes over, until they are back or you are far away. You can
+  push the body around like any other; attacks pass through it.
 - **Tram doors open** at stations and close just before the tram leaves, so you can get in and out.
 - **Trams aren't empty**: chairs along the walls and a few townspeople sitting on them. Only to be seen:
   they don't talk, get on or get off.
@@ -61,7 +61,8 @@ Off: the mod writes no file besides its settings file and measures nothing. To t
 says so when a pak has them on). The mod then keeps a few small files in the OS temp folder:
 `%TEMP%\MoreLikeAAA_Ragdoll.txt` (who was knocked down or got up and why, and what the knockdown
 costs per frame) and `%TEMP%\MoreLikeAAA_PromptLayout.txt` (where the prompt was put), and
-`Seats.txt`, `Fallen.txt` and `Trams.txt` named the same way. Each
+`Seats.txt`, `Fallen.txt`, `Trams.txt` and `Stutter.txt` (long frames, and this mod's part in them)
+named the same way. Each
 holds its last 80 lines and is rewritten in place, so they never grow or pile up. Set it back to
 `false` and rebuild when done.
 

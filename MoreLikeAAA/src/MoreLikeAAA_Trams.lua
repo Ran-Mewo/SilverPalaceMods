@@ -191,12 +191,15 @@ local function Leave(person)
   if Valid(person.actor) then
     local keep = UE.EDetachmentRule.KeepWorld
     person.actor:K2_DetachFromActor(keep, keep, keep) -- (the game uses them again elsewhere)
+    person.actor.MovementComponent:SetComponentTickEnabled(true)
     Ragdoll.Spare(person.actor, nil)
   end
-  if person.handle >= 0 then
-    manager:CallRecycleSceneNPC(person.handle, System)
+  if person.handle then
+    if person.handle >= 0 then
+      manager:CallRecycleSceneNPC(person.handle, System)
+    end
+    manager:TryAbandonSceneNPC(person.kind, NAME, System)
   end
-  manager:TryAbandonSceneNPC(person.kind, NAME, System)
 end
 
 local function Empty(rec)
@@ -210,17 +213,13 @@ end
 local function Board(rec)
   local free = {table.unpack(rec.seats)}
   for _ = 1, math.min(math.random(fewest, most), #free) do
-    local order = UE.FPreOrderPlotActorHandle() -- (the game only makes people whose looks and poses are ordered first)
-    order.PlotTypeID = kinds[math.random(#kinds)]
-    order.bLoadAll = true
-    manager:PreOrderSceneNPCWithOption(NAME, order, UE.EPlotActorCallerType.System)
-    rec.people[#rec.people + 1] = {kind = order.PlotTypeID, handle = -1, looks = 0, seat = table.remove(free, math.random(#free))}
+    rec.people[#rec.people + 1] = {kind = kinds[math.random(#kinds)], looks = 0, seat = table.remove(free, math.random(#free))}
   end
   rec.boarded, rec.waiting = true, #rec.people
 end
 
 local function Actor(handle)
-  local townspeople = All(UE.ASceneNPCActor)
+  local townspeople = All(UE.APlotActorBase)
   for i = 1, townspeople:Num() do
     if townspeople:Get(i).PlotHandle == handle then
       return townspeople:Get(i)
@@ -230,36 +229,45 @@ end
 
 -- One step of taking a seat: true when seated, false if it doesn't work out, nil to be continued.
 local function Sit(person, tram)
-  local hull = tram.BodyMesh
-  if person.handle < 0 then
+  local hull, actor = tram.BodyMesh, person.actor
+  if not person.handle then -- the game only makes people whose looks and poses are ordered first
+    local order = UE.FPreOrderPlotActorHandle()
+    order.PlotTypeID, order.bLoadAll = person.kind, true
+    manager:PreOrderSceneNPCWithOption(NAME, order, UE.EPlotActorCallerType.System)
+    person.handle = -1
+  elseif person.handle < 0 then
     local param = UE.FPlotActorInitParam()
-    param.PlotLabel = NAME
+    param.PlotLabel, param.bSpawnInvisible = NAME, true -- (seen once on the tram, not standing on the tracks)
     person.handle = manager:AsyncSpawnSceneNPC(person.kind, tram:GetTransform(), UE.EPlotActorCallerType.System, param)
-  elseif not person.actor then
-    local actor = manager:IsPlotActorActivated(person.handle) and Actor(person.handle)
+  elseif not actor then
+    actor = Actor(person.handle)
     if actor then
       person.actor = actor
       Ragdoll.Spare(actor, false) -- (nobody is knocked out of a tram)
-      local pose, play = UE.FPlotActorBodyStateType(), UE.FPlotAnimPlayBasicParam()
-      pose.ID, play.PlayRate = "Sit", 1
-      local sits = manager:PlotAnim_BodyState(person.handle, pose, play)
+      actor.MovementComponent:SetComponentTickEnabled(false) -- (it would keep them on the ground)
       local snap = UE.EAttachmentRule.SnapToTarget
-      actor:K2_AttachToComponent(hull, "None", snap, snap, UE.EAttachmentRule.KeepRelative, false)
+      local on = actor:K2_AttachToComponent(hull, "None", snap, snap, UE.EAttachmentRule.KeepRelative, false)
       actor:K2_SetActorRelativeLocation(person.seat, false, UE.FHitResult(), true)
-      Log("kind %d made (handle %d), sits: %s", person.kind, person.handle, tostring(sits))
-      return nil
+      Log("kind %d made (handle %d), on the tram: %s", person.kind, person.handle, tostring(on))
     end
-  elseif person.actor:WasRecentlyRendered(0.1) then
+  elseif not person.sits then
+    local pose, play = UE.FPlotActorBodyStateType(), UE.FPlotAnimPlayBasicParam()
+    pose.ID, play.PlayRate = "Sit", 1
+    person.sits = manager:PlotAnim_BodyState(person.handle, pose, play)
+    if person.sits then
+      manager:SetPlotActorVisibility(person.handle, true)
+    end
+  elseif actor:WasRecentlyRendered(0.1) then
     -- Everyone sits differently: moved so that their hips are on the seat. (Unseen, they aren't animated.)
-    local hips = UE.UKismetMathLibrary.InverseTransformLocation(hull:K2_GetComponentToWorld(), person.actor.LeaderMesh:GetSocketLocation("pelvis"))
+    local hips = UE.UKismetMathLibrary.InverseTransformLocation(hull:K2_GetComponentToWorld(), actor.LeaderMesh:GetSocketLocation("pelvis"))
     local s = person.seat
-    person.actor:K2_SetActorRelativeLocation(UE.FVector(2 * s.X + HIP.X - hips.X, 2 * s.Y - hips.Y, 2 * s.Z + HIP.Z - hips.Z), false, UE.FHitResult(), true)
+    actor:K2_SetActorRelativeLocation(UE.FVector(2 * s.X + HIP.X - hips.X, 2 * s.Y - hips.Y, 2 * s.Z + HIP.Z - hips.Z), false, UE.FHitResult(), true)
     Log("kind %d seated, moved by (%.0f %.0f %.0f)", person.kind, s.X + HIP.X - hips.X, s.Y - hips.Y, s.Z + HIP.Z - hips.Z)
     return true
   end
-  person.looks = person.looks + (person.actor and 0 or 1)
+  person.looks = person.looks + (person.sits and 0 or 1)
   if person.looks > TRIES then
-    Log("kind %d not made: handle %d", person.kind, person.handle)
+    Log("kind %d given up (handle %d): %s", person.kind, person.handle, actor and "doesn't sit" or "not made")
     return false
   end
 end
@@ -314,6 +322,7 @@ local function Interiors()
               if person.seated == false then
                 Leave(table.remove(rec.people, k))
               end
+              break -- one after the other: making someone takes the game a moment
             end
           end
           seating = seating or rec.waiting > 0
@@ -327,13 +336,10 @@ end
 function T.Tick(dt)
   wait = wait - (dt or 0)
   if wait <= 0 and Config.Flag("TramPassengers") then
-    local started = Config.LOGGING and os.clock()
     local ok, seating = pcall(Interiors)
     wait = not ok and 2 or seating and SEATING or LOOK
     if not ok then -- something unexpected (a map loading...): wait a moment, then carry on
       Log("paused for 2 s: %s", tostring(seating))
-    elseif started and os.clock() - started > 0.005 then
-      Log("a look took %.0f ms", (os.clock() - started) * 1000)
     end
   end
   -- Listens to the stations (again, should the game have started a new event center).

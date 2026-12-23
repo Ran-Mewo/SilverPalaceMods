@@ -30,6 +30,7 @@ local system, map, template, grid, seats, meshes -- the claim system, the map an
 local official = {}                         -- seat index -> the game's own claim for that very seat
 local active, fresh = {}, {}                -- claim ID -> seat index while this mod's claim exists; those whose prop may still show
 local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
+local coming = {}                           -- claims to be added, one a frame (the game makes an actor for each)
 local nextLook, hooked, pause = 0, false, 0
 
 local function Log(format, ...)
@@ -133,7 +134,7 @@ local function Setup()
       Drop(id)
     end
   end
-  system, map, grid, active, fresh = sys, level, nil, {}, {}
+  system, map, grid, active, fresh, coming = sys, level, nil, {}, {}, {}
   if not sys then
     return false
   end
@@ -234,6 +235,14 @@ local function Offered(i)
   return record and record.InstanceState == UE.ESPLEInstancesState.Active
 end
 
+local function Add(id)
+  if active[id] then -- (not dropped meanwhile)
+    fresh[id] = true
+    system.ClaimRecords[id] = {ID = id, ClaimData = Claim(active[id]), InstanceState = UE.ESPLEInstancesState.Active, bDistanceCulled = false, Instance = nil}
+    system.PendingList[id] = true
+  end
+end
+
 local function Look(here)
   local added, dropped = 0, 0
   local cx, cy = math.floor(here.X / CELL), math.floor(here.Y / CELL)
@@ -242,9 +251,8 @@ local function Look(here)
       for _, i in ipairs(grid[gx * 100000 + gy] or {}) do
         local id = FIRST_ID + i
         if not active[id] and (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 < ADD * ADD and not Offered(i) then
-          active[id], fresh[id] = i, true
-          system.ClaimRecords[id] = {ID = id, ClaimData = Claim(i), InstanceState = UE.ESPLEInstancesState.Active, bDistanceCulled = false, Instance = nil}
-          system.PendingList[id] = true
+          active[id] = i
+          coming[#coming + 1] = id
           added = added + 1
         end
       end
@@ -281,6 +289,9 @@ function S.Tick(dt)
       if here then
         Look(here)
       end
+    end
+    if coming[1] then
+      Add(table.remove(coming))
     end
     if system and next(fresh) then
       for id in pairs(fresh) do

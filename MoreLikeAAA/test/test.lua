@@ -801,6 +801,7 @@ do
     maps = {SP_OW_Main = {1, 1000, 0, 5, 90, 1, 1, 50000, 0, 5, 0, 1, 1, 100, 0, 5, 0, 1}},
   }
   local here, system, calls = {X = 0, Y = 0, Z = 0}, nil, {}
+  local function Settle(S) for _ = 1, 3 do S.Tick(0) end end -- (one seat is added a frame)
   local function Start(config)
     calls, bound = {}, {}
     -- Like the game's: a key its tables don't list for the state gives handle 0 and no binding.
@@ -857,6 +858,7 @@ do
   here.X = 0
   local Seats = Start(nil)
   Seats.Tick(1)
+  Settle(Seats)
   local ID = 2000000001
   local record = system.ClaimRecords[ID]
   assert(record and system.PendingList[ID] and record.InstanceState == 2, "the bench 10 m away has no claim")
@@ -918,6 +920,7 @@ do
   DATA.maps.SP_OW_Main = {1, 10, 0, 5, 0, 1, 1, 90, 0, 5, 0, 1}
   Seats = Start(nil)
   Seats.Tick(1)
+  Settle(Seats)
   assert(system.ClaimRecords[ID] and system.ClaimRecords[ID + 6], "a bench is missing next to the game's own, or while the game doesn't offer it")
   system.ClaimRecords[900000634] = {ID = 900000634, InstanceState = 2}
   Seats.Tick(1)
@@ -925,6 +928,7 @@ do
   DATA.maps.SP_OW_Main = {1, 1000, 0, 5, 90, 1, 1, 50000, 0, 5, 0, 1, 1, 100, 0, 5, 0, 1}
   Seats = Start(nil)
   Seats.Tick(1)
+  Settle(Seats)
   record = system.ClaimRecords[ID]
   -- 100 m away: the claim is handed back to the claim system to remove.
   here.X = 11000
@@ -934,6 +938,7 @@ do
   here.X = 0
   Seats = Start(nil)
   Seats.Tick(1)
+  Settle(Seats)
   UE.UGameplayStatics.GetCurrentLevelName = function() return "SP_OW_P" end
   Seats.Tick(1)
   assert(system.ClaimRecords[ID].InstanceState == 4 and system.PendingList[ID], "the old map's seats stayed")
@@ -941,6 +946,7 @@ do
   here.X = 0
   Seats = Start("Seats 0")
   Seats.Tick(1)
+  Settle(Seats)
   assert(next(system.ClaimRecords) == nil, "claims added although turned off")
   package.loaded["MoreLikeAAA_SeatData"] = nil
   print("OK seats: map seats become the game's claims near the player, prop hidden, no healing or report, removed far away")
@@ -1025,7 +1031,8 @@ do
   local function Person(handle)
     local p = {PlotHandle = handle, IsValid = function() return true end, WasRecentlyRendered = function() return true end}
     p.LeaderMesh = {GetSocketLocation = function(_, bone) assert(bone == "pelvis") return V(p.at.X - 5, p.at.Y, p.at.Z + 50) end}
-    function p:K2_AttachToComponent(hull) self.on = hull end
+    p.MovementComponent = {SetComponentTickEnabled = function(_, on) p.walks = on end}
+    function p:K2_AttachToComponent(hull) self.on = hull return true end
     function p:K2_DetachFromActor() self.on = nil end
     function p:K2_SetActorRelativeLocation(at) self.at = at end
     return p
@@ -1054,16 +1061,17 @@ do
         if refuse >= 0 or (ordered[kind] or 0) < 1 or not param.PlotLabel then return -1 end
         spawned = spawned + 1
         street[#street + 1] = Person(100 + spawned)
+        street[#street].hidden = param.bSpawnInvisible
         return 100 + spawned
       end,
-      IsPlotActorActivated = function() return true end,
-      PlotAnim_BodyState = function(_, h, pose) for _, p in ipairs(street) do if p.PlotHandle == h then p.pose = pose.ID end end end,
+      PlotAnim_BodyState = function(_, h, pose) for _, p in ipairs(street) do if p.PlotHandle == h then p.pose = pose.ID return true end end end,
+      SetPlotActorVisibility = function(_, h, on) for _, p in ipairs(street) do if p.PlotHandle == h then assert(p.on and p.pose, "seen before sitting on the tram") p.hidden = not on end end end,
       CallRecycleSceneNPC = function(_, h) gone[#gone + 1] = h end,
     }
     local class = function(name) return {StaticClass = function() return name end} end
     Fresh{
       UE = {
-        AActor = {}, APublicTransitActorBase = class("Transit"), ASceneNPCActor = class("SceneNPC"), UStaticMeshComponent = class("Mesh"), USPPlotActorManagerSystem = class("Plots"),
+        AActor = {}, APublicTransitActorBase = class("Transit"), APlotActorBase = class("SceneNPC"), UStaticMeshComponent = class("Mesh"), USPPlotActorManagerSystem = class("Plots"),
         TArray = function() local l = {} return {l = l, Num = function() return #l end, Get = function(_, i) return l[i] end} end,
         UGameplayStatics = {
           GetAllActorsOfClass = function(_, c, out) for i, a in ipairs(c == "Transit" and {tram} or street) do out.l[i] = a end end,
@@ -1096,7 +1104,7 @@ do
     return require("MoreLikeAAA_Trams")
   end
   local Trams = Interior("TramDoors 0")
-  for _ = 1, 4 do Trams.Tick(1) end
+  for _ = 1, 25 do Trams.Tick(1) end
   assert(#tram.chairs == 4, #tram.chairs .. " chairs on 4 mounts")
   local first, third = tram.chairs[1].K2_SetRelativeLocation_[1], tram.chairs[3].K2_SetRelativeLocation_[1]
   assert(first.X == -72 and first.Y == -100 and third.Y == 100 and first.Z == 74, "chairs in the wall")
@@ -1105,6 +1113,7 @@ do
   for i = 1, #street do
     local p = street[i]
     assert(p.on == tram.BodyMesh and p.pose == "Sit", "passenger not seated in the tram")
+    assert(p.hidden == false and p.walks == false, "passenger hidden, or kept on the ground")
     -- hips (5 behind and 50 above where they stand) 22 in front of the chair's origin and 57 up
     assert(math.abs(p.at.X) == 72 + 27 or math.abs(p.at.X) == 72 - 27, "hips not on the seat: " .. p.at.X)
     assert(math.abs(p.at.Y) == 100 and p.at.Z == 74 + 7, "hips not on the seat")
@@ -1120,7 +1129,7 @@ do
   tram.bHidden = true
   Trams.Tick(1)
   Trams.Tick(1)
-  assert(#gone == spawned and not street[1].on and next(ordered) and ordered[next(ordered)] == 0, "passengers left behind")
+  assert(#gone == spawned and not street[1].on and street[1].walks and next(ordered) and ordered[next(ordered)] == 0, "passengers left behind")
   local before = spawned
   tram.bHidden = false
   Trams.Tick(1)
@@ -1134,11 +1143,11 @@ do
   -- People the game can't make yet are asked for again; when it never can, given up.
   Trams = Interior("TramDoors 0")
   refuse = 9
-  for _ = 1, 12 do Trams.Tick(0.2) end
+  for _ = 1, 30 do Trams.Tick(0.2) end
   assert(spawned >= 2, "gave up while people were still loading")
   Trams = Interior("TramDoors 0")
   refuse = math.huge
-  for _ = 1, 60 do Trams.Tick(0.2) end
+  for _ = 1, 200 do Trams.Tick(0.2) end
   local asked, ask = 0, UE.USPGameSystemManager.Get():GetGameSystem()
   ask.AsyncSpawnSceneNPC = function() asked = asked + 1 return -1 end
   for _ = 1, 10 do Trams.Tick(1) end
@@ -1194,8 +1203,8 @@ do
           Sq_IsCurrentCharacterHealthy = function() return healthy end, Ca_GetCurrentCharacterID = function() return id end} end} end},
         UGameplayStatics = {GetPlayerPawn = function() return pawn end},
         ESpawnActorCollisionHandlingMethod = {AlwaysSpawn = 1}, EVisibilityBasedAnimTickOption = {AlwaysTickPoseAndRefreshBones = 0},
-        EAttachmentRule = {KeepWorld = 1}, ECollisionEnabled = {PhysicsOnly = 2}, ECollisionResponse = {ECR_Ignore = 0, ECR_Block = 2},
-        ECollisionChannel = {ECC_WorldStatic = 0, ECC_WorldDynamic = 1, ECC_Pawn = 2, ECC_PhysicsBody = 4},
+        EAttachmentRule = {KeepWorld = 1}, ECollisionEnabled = {QueryAndPhysics = 3}, ECollisionResponse = {ECR_Ignore = 0, ECR_Block = 2},
+        ECollisionChannel = {ECC_WorldStatic = 0, ECC_WorldDynamic = 1, ECC_Pawn = 2, ECC_Vehicle = 6, ECC_PhysicsBody = 4},
         FVector = V, LoadObject = function(path) return path end,
       },
       _SP = {
@@ -1233,13 +1242,15 @@ do
   -- It takes the character's place and falls, on the joints of the body its size.
   assert(limp == body and made[1].shown and made[3].shown and not pawn.Mesh.shown and not pawn.meshes[2].shown, "didn't fall")
   assert(body.calls.SetPhysicsAsset[1]:find("/SK_ManDefault_C_Body01_PhysicsAsset%.SK_Man"), "wrong body: " .. body.calls.SetPhysicsAsset[1])
-  assert(body.calls.SetCollisionResponseToAllChannels[1] == 0 and body.calls.SetCollisionEnabled[1] == 2, "the body is in the way of the fight")
+  assert(body.calls.SetCollisionResponseToAllChannels[1] == 0 and body.calls.SetCollisionEnabled[1] == 3
+    and body.calls.SetCollisionResponseToChannel[1] == 4, "the body is in the way before the next one takes over")
   assert(body.calls.SetAllPhysicsLinearVelocity[1].X < -100, "not thrown back")
   -- The next one takes over: it stays there. The fallen one is back: it goes, and they show again.
   local fallen = pawn
   pawn, healthy, id, montage = Pawn(), true, 1502, nil
   Ticks(F, 60)
   assert(not made[1].gone, "the body vanished at the switch")
+  assert(body.calls.SetCollisionResponseToChannel[1] == 6 and body.calls.SetCollisionResponseToChannel[2] == 2, "the body can't be pushed")
   pawn, id = fallen, 1501
   Ticks(F, 1)
   assert(made[1].gone and made[2].gone and made[3].gone and fallen.Mesh.shown and fallen.meshes[3].shown, "still lying there though back")
