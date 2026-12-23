@@ -26,6 +26,7 @@ local FIRST_ID = 2000000000 -- claim IDs from here on are this mod's (the game's
 -- the cushion and below it as on the game's bench), and the box around it the prompt shows in.
 local STAND = {x = 71, y = 0, z = 0.5}
 local BOX = {x = 26, z = 110, dx = 71, dy = 96, dz = 150}
+local EASE = 0.3         -- s from where one stood to one's place in front of the chair
 local CHAIR = "Module/CommonSubModule/SubModule_Claim/ModuleSystem/Instances/Behaviors/lt_Common_Claim_Behavior_Chair"
 local PHOTO = "/Module/CommonSubModule/SubModule_Photo/ModuleSystem/s_CSM_P_PhotoSystem" -- (written as the game requires it)
 local SCREENS = {LK_Key_Escape = 11801, LK_Key_F6 = 12901} -- keys and the screens they open: menu, photo mode
@@ -36,8 +37,9 @@ local active, fresh = {}, {}                -- claim ID -> seat index while this
 local hidden = setmetatable({}, {__mode = "k"}) -- interaction handles whose prop is hidden
 local aboard, body = {}, nil                -- claim ID -> its chair's place on the tram you are in; the tram's body
 local lastID = FIRST_ID + 100000000         -- of a tram chair's claim: new ones each time you get in
-local rider, place, holding                 -- the character sitting in a tram, where on it, and the tick that holds them there
+local rider, place, holding                 -- the character sitting in a tram, where on it, and the timer that holds them there
 local leaving                               -- the animation of them standing up, once the chair is done with them
+local moved = 0                              -- (for the log) the furthest the game moved them while held, cm
 local coming = {}                           -- claims to be added, one a frame (the game makes an actor for each)
 local nextLook, hooked, pause = 0, false, 0
 
@@ -69,20 +71,34 @@ local function Place(id, data)
 end
 
 -- The game moves a character who sits down or stands up to where the seat was in the world, and the
--- tram drives on: each frame until that is over, they are put back in their place on it.
+-- tram drives on: each frame until that is over, they are put back in their place on it. A timer of
+-- the engine does it: those run once everything has moved, right before the frame is drawn.
 local StandUp
 local function Hold(on)
-  local ticker = _SP.LuaCoreTicker
+  local System, Math = UE.UKismetSystemLibrary, UE.UKismetMathLibrary
   if on and not holding then
-    holding = ticker:RegisterLuaCoreTick_FastTick(S, function()
+    local root = rider:K2_GetRootComponent()
+    local at, yaw = root.RelativeLocation, root.RelativeRotation.Yaw
+    local from, turned, none = UE.FVector(at.X, at.Y, at.Z), UE.FRotator(0, yaw, 0), UE.FRotator(0, 0, 0)
+    local time, last = 0, from
+    holding = System.K2_SetTimerDelegate({rider, function()
       if leaving and rider:GetCurrentMontage() ~= leaving then
         return StandUp()
       end
-      rider:K2_GetRootComponent():K2_SetRelativeLocationAndRotation(place, UE.FRotator(0, 0, 0), false, UE.FHitResult(), true)
-    end)
+      if Config.LOGGING then
+        local now = root.RelativeLocation
+        moved = math.max(moved, math.abs(now.X - last.X), math.abs(now.Y - last.Y))
+      end
+      time = time + UE.UGameplayStatics.GetWorldDeltaSeconds(rider)
+      local part = math.min(time / EASE, 1)
+      last = Math.VLerp(from, place, part)
+      root:K2_SetRelativeLocationAndRotation(last, Math.RLerp(turned, none, part, true), false, UE.FHitResult(), true)
+    end}, 0.001, true, true, 0, 0)
   elseif holding and not on then
-    ticker:UnRegisterLuaCoreTick_FastTick(holding)
+    System.K2_ClearTimerHandle(_SP.GetWorld(), holding)
     holding = nil
+    Log("held in place; the game had moved them up to %.0f cm in a frame", moved)
+    moved = 0
   end
 end
 

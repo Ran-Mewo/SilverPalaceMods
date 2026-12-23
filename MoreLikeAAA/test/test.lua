@@ -946,14 +946,20 @@ do
       o.K2_AttachToComponent = function(_, to) o.on = to return true end
       o.K2_DetachFromActor = function() o.on = nil end
       o.K2_SetActorRelativeLocation = function(_, p) o.place = p o.at = hull.K2_GetComponentToWorld():TransformPositionNoScale(p) end
-      o.K2_GetRootComponent = function() return {K2_SetRelativeLocationAndRotation = function(_, p) o:K2_SetActorRelativeLocation(p) end} end
+      o.K2_GetRootComponent = function() return {RelativeLocation = o.place or {X = 300, Y = 0, Z = 160}, RelativeRotation = {Yaw = 90}, K2_SetRelativeLocationAndRotation = function(_, p) o:K2_SetActorRelativeLocation(p) end} end
       return o
     end
     Mover(pawn)
     local exit = {GetName = function() return "SitExit" end}
     pawn.GetCurrentMontage = function() return pawn.montage end
     local frame -- what runs every frame
-    _SP.LuaCoreTicker = {RegisterLuaCoreTick_FastTick = function(_, _, f) frame = f return 7 end, UnRegisterLuaCoreTick_FastTick = function(_, h) assert(h == 7) frame = nil end}
+    UE.UKismetSystemLibrary = {
+      K2_SetTimerDelegate = function(d, _, loop, once) assert(d[1] == pawn and loop and once) frame = d[2] return 7 end,
+      K2_ClearTimerHandle = function(_, h) assert(h == 7) frame = nil end,
+    }
+    UE.UGameplayStatics.GetWorldDeltaSeconds = function() return 0.2 end
+    UE.UKismetMathLibrary.VLerp = function(a, b, t) return {X = a.X + (b.X - a.X) * t, Y = a.Y + (b.Y - a.Y) * t, Z = a.Z + (b.Z - a.Z) * t} end
+    UE.UKismetMathLibrary.RLerp = function(_, b) return b end
     pawn.CapsuleComponent = {GetScaledCapsuleHalfHeight = function() return 90 end}
     pawn.K2_GetActorLocation = function() return pawn.at end
     UE.UGameplayStatics.GetPlayerPawn = function() return pawn end
@@ -980,14 +986,16 @@ do
     seat:OnInteractingObjectStateChange(0, 1)
     assert(chair.ClaimData.Position.y == 700, "sat down where the tram was")
     frame()
+    assert(pawn.place.X < 299 and pawn.place.X > 272, "snapped onto the seat")
+    frame()
     tramAt.Y = 900 -- the game puts the character where the seat was
     pawn.at = {X = 0, Y = 0, Z = 0}
     frame()
     assert(pawn.at.Y == 900 + 271, "left behind while sitting down")
+    assert(pawn.on == hull and pawn.place.X == 271 and pawn.place.Y == -100 and pawn.place.Z == 74 + 0.5 + 90, "not on the seat")
     seat.BindSeatedKey = function() end
     seat:OnInteractingObjectStateChange(1, 2)
     assert(not frame, "still busy during the ride")
-    assert(pawn.on == hull and pawn.place.X == 271 and pawn.place.Y == -100 and pawn.place.Z == 74 + 0.5 + 90, "not on the seat")
     -- Seats added along the way start as Standed: that isn't you standing up.
     local street = {ID = ID, InstanceData = {}, ParentSystem = owner.ParentSystem}
     setmetatable({Owner = street}, {__index = B}):OnInteractingObjectStateChange(-1, 0)
