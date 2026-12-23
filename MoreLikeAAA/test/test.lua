@@ -1145,7 +1145,12 @@ do
   for round = 1, 2 do
     listeners[1](1111390100 + ARRIVE)
     assert(frame and doors.SetHiddenInGame_[1] == true and doors.SetCollisionEnabled_[1] == 0 and copy.SetHiddenInGame_[1] == false, "the cable car stayed closed")
-    assert(#car.ramps == 1, #car.ramps .. " ramps for one doorway")
+    assert(#car.ramps == 4, #car.ramps .. " blocks for four doorways")
+    local function Wall(b, x, side) -- fills the doorway from the floor up, nothing of it in the aisle
+      local p, size = b.K2_SetRelativeLocationAndRotation_[1], b.SetRelativeScale3D_[1]
+      return p.X == x and p.Y * side - size.Y * 50 > 130 and p.Z - size.Z * 50 < -601 and size.X >= 1.39 and b.K2_SetRelativeLocationAndRotation_[2].Roll == 0
+    end
+    assert(Wall(car.ramps[2], 467, -1) and Wall(car.ramps[3], -418, 1) and Wall(car.ramps[4], -418, -1), "a closed doorway is open")
     local at, tilt, size = car.ramps[1].K2_SetRelativeLocationAndRotation_[1], car.ramps[1].K2_SetRelativeLocationAndRotation_[2], car.ramps[1].SetRelativeScale3D_[1]
     local s, c, half = math.sin(math.rad(tilt.Roll)), math.cos(math.rad(tilt.Roll)), size.Y * 50
     local function Near(a, b) return math.abs(a - b) < 3 end
@@ -1155,8 +1160,8 @@ do
     assert(yaw.door1_01_l == -78 and yaw.door1_02_l == 78 and yaw.door1_03_l == -78 and yaw.door1_04_l == 78, "panels not folded")
     assert(not yaw.door2_01_l and not yaw.door1_01_r, "a door over the drop opened")
     for _ = 1, 6 do frame() end
-    assert(not frame and yaw.door1_01_l == 0 and doors.SetHiddenInGame_[1] == false and doors.SetCollisionEnabled_[1] == 3
-      and copy.SetHiddenInGame_[1] == true and car.ramps[1].SetCollisionEnabled_[1] == 0, "not closed when it leaves")
+    assert(not frame and yaw.door1_01_l == 0 and doors.SetHiddenInGame_[1] == false and doors.SetCollisionEnabled_[1] == 0
+      and copy.SetHiddenInGame_[1] == true and Wall(car.ramps[1], 467, 1), "not closed when it leaves")
   end
   UE.UKismetSystemLibrary.LineTraceSingle = function() return false end
   doors.SetHiddenInGame_ = false

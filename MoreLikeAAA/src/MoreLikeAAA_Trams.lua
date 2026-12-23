@@ -13,7 +13,8 @@
 --
 -- The cable car stops and is announced alike, but its doors have bones and nothing that moves them:
 -- a copy that can be posed takes their place during the stop and folds up. Only doorways with ground
--- outside open; an invisible ramp leads there.
+-- outside open. The doors' collision includes a capsule that fills the aisle, so it stays off and each
+-- doorway gets an invisible block instead: a wall while closed, the ramp to the ground while open.
 --
 -- The interiors were left unfinished as well: both have mounts for chairs along the walls but no
 -- chairs. This puts the cable car's there; MoreLikeAAA_Seats makes them sittable while you are on
@@ -40,6 +41,7 @@ local DOORWAYS = {
   {x = 467, side = 1, bones = "door1_0%d_l", turn = -1}, {x = 467, side = -1, bones = "door2_0%d_l", turn = 1},
   {x = -418, side = 1, bones = "door1_0%d_r", turn = 1}, {x = -418, side = -1, bones = "door2_0%d_r", turn = -1},
 }
+local WALL = {y = 141, z = -486, size = {1.5, 0.16, 2.4}} -- a closed doorway
 local OUT, UP, DOWN = 150, 60, 130 -- cm: ground is looked for this far outside, from so far above the floor to so far below
 local FOLD, FOLDING = 78, 0.8 -- degrees the panels turn, and the s it takes them
 
@@ -48,7 +50,7 @@ local LONG = 1000   -- cm: you are on board of the tram this close
 local CHAIR = "/Game/ArtRes/VehRes/SkyRail/Airbus/Default/Meshes/SM_SkyRail_Airbus_Chair_A01.SM_SkyRail_Airbus_Chair_A01"
 
 local ramps = {}   -- tram -> its ramps
-local folding = {} -- cable car -> {mesh = the doors' copy, [i] = doorway i: {bones, their rotations closed, ramp}}
+local folding = {} -- cable car -> {mesh = the doors' copy, [i] = doorway i: {bones, their rotations closed, block}}
 local standing = {} -- station -> the tram there
 local center       -- the event center this mod listens to
 local wait = 0
@@ -70,7 +72,7 @@ local function All(class)
   return found
 end
 
--- An invisible ramp, not placed yet, on a part of a tram or cable car.
+-- An invisible ramp (or wall), not placed yet, on a part of a tram or cable car.
 local function Ramp(car, parent)
   local ramp, snap = car:AddComponentByClass(UE.UStaticMeshComponent.StaticClass(), false, UE.FTransform(), false), UE.EAttachmentRule.SnapToTarget
   ramp:SetMobility(UE.EComponentMobility.Movable)
@@ -112,7 +114,18 @@ local function Ground(car, way)
   return found and from.Z - UP - hit.Location.Z or nil
 end
 
--- The cable car's doors, once: the copy that can be posed, with its panels' rotations.
+-- Closes a doorway (below = nil), or lays its block as a ramp to the ground that far below the floor.
+local function Block(way, block, below)
+  local place, roll, size = UE.FVector(way.x, way.side * WALL.y, WALL.z), 0, WALL.size
+  if below then
+    place = UE.FVector(way.x, way.side * (SILL.y + OUT / 2), SILL.z - below / 2 - 5)
+    roll, size = way.side * math.deg(math.atan(below, OUT)), {1.2, math.sqrt(OUT * OUT + below * below) / 100, 0.1}
+  end
+  block:K2_SetRelativeLocationAndRotation(place, UE.FRotator(0, 0, roll), false, UE.FHitResult(), true)
+  block:SetRelativeScale3D(UE.FVector(table.unpack(size)))
+end
+
+-- The cable car's doors, once: the copy that can be posed, with its panels' rotations, and the blocks.
 local function Foldable(car)
   for old in pairs(folding) do
     if not Valid(old) then folding[old] = nil end
@@ -123,8 +136,10 @@ local function Foldable(car)
     f.mesh:SetSkinnedAssetAndUpdate(car[CABLE_DOORS]:GetSkeletalMeshAsset(), true)
     f.mesh:SetCollisionEnabled(UE.ECollisionEnabled.NoCollision)
     f.mesh:K2_AttachToComponent(car.BodyMesh, "None", snap, snap, snap, false)
+    car[CABLE_DOORS]:SetCollisionEnabled(UE.ECollisionEnabled.NoCollision)
     for i, way in ipairs(DOORWAYS) do
-      f[i] = {}
+      f[i] = {block = Ramp(car, car.BodyMesh)}
+      Block(way, f[i].block)
       for k = 1, 4 do
         local bone = way.bones:format(k)
         f[i][k] = {bone, f.mesh:GetBoneRotationByName(bone, UE.EBoneSpaces.ComponentSpace)}
@@ -137,7 +152,7 @@ end
 
 -- Opens a cable car's doors where there is ground outside, and closes them just before it leaves.
 local function OpenCableCar(car)
-  local open, On, Off = {}, UE.ECollisionEnabled.QueryAndPhysics, UE.ECollisionEnabled.NoCollision
+  local open = {}
   for i, way in ipairs(DOORWAYS) do
     open[i] = Ground(car, way)
     Log("  doorway %d: ground %s", i, open[i] and string.format("%.0f cm below the floor", open[i]) or "not found")
@@ -147,16 +162,10 @@ local function OpenCableCar(car)
   end
   local f, doors = Foldable(car), car[CABLE_DOORS]
   for i, below in pairs(open) do
-    local way, door = DOORWAYS[i], f[i]
-    door.ramp = door.ramp or Ramp(car, car.BodyMesh)
-    door.ramp:K2_SetRelativeLocationAndRotation(UE.FVector(way.x, way.side * (SILL.y + OUT / 2), SILL.z - below / 2 - 5),
-      UE.FRotator(0, 0, way.side * math.deg(math.atan(below, OUT))), false, UE.FHitResult(), true)
-    door.ramp:SetRelativeScale3D(UE.FVector(1.2, math.sqrt(OUT * OUT + below * below) / 100, 0.1))
-    door.ramp:SetCollisionEnabled(On)
+    Block(DOORWAYS[i], f[i].block, below)
   end
   local function Swap(standing)
     doors:SetHiddenInGame(standing, false)
-    doors:SetCollisionEnabled(standing and Off or On)
     f.mesh:SetHiddenInGame(not standing, false)
   end
   Swap(true)
@@ -178,7 +187,7 @@ local function OpenCableCar(car)
       System.K2_ClearTimerHandle(_SP.GetWorld(), timer)
       Swap(false)
       for i in pairs(open) do
-        f[i].ramp:SetCollisionEnabled(Off)
+        Block(DOORWAYS[i], f[i].block)
       end
     end
   end}, 0.001, true, true, 0, 0)
