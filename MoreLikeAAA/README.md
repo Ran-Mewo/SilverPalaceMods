@@ -23,6 +23,8 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
   field when the next one takes over, until they are back or you are far away. Only to be seen: a
   body is in nobody's way and changes nothing in the fight.
 - **Tram doors open** at stations and close just before the tram leaves, so you can get in and out.
+- **Trams aren't empty**: chairs along the walls and a few townspeople sitting on them. Only to be seen:
+  they don't talk, get on or get off.
 - **Sit anywhere**: every bench, chair, stool and sofa in the open world (about 9,800, building interiors included) can be sat
   on, like the game's few sittable benches: walk up to one, "F | Sit", move to stand up. The
   menu (Escape) and photo mode (F6) open while seated, on the game's own benches too. Long benches
@@ -50,6 +52,7 @@ delete the file to get the defaults back.
 | `RagdollParty` | `1` | party members who fall in a fight stay on the field as a ragdoll; `0` = the game's death animation, then they vanish |
 | `Seats` | `1` | every bench, chair, stool and sofa can be sat on; `0` = only the game's own |
 | `TramDoors` | `1` | tram doors open at stops; `0` = always closed, as in the game |
+| `TramPassengers` | `1` | chairs and passengers in trams; `0` = empty, as in the game |
 
 ## Debug logs
 
@@ -90,7 +93,10 @@ sit report the game's chairs do; claims 60 m away are removed again.
 
 Trams: the game's tram blueprint has working doors, folding steps and a countdown that closes them, but
 nothing opens them. `MoreLikeAAA_Trams` listens to the arrivals the game announces to its station
-signs and opens the doors of the tram that arrived.
+signs and opens the doors of the tram that arrived. Inside, the tram has mounts for chairs and a
+passenger count (2 to 5) but neither chairs nor passengers were ever set up: the mod puts the cable
+car's chairs on the mounts and has the game's own townspeople manager make, seat and take away people
+of the kinds seen standing around.
 
 `MoreLikeAAA_Config` holds the settings, the debug logs (off) and the hook helper. Cost per frame: a few
 comparisons on foot (once a second, a look at the seats in the 3 x 3 grid cells around you); while riding, one look at the player's position plus arithmetic, and every
