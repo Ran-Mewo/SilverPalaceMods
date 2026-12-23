@@ -857,6 +857,9 @@ do
 
   here.X = 0
   local Seats = Start(nil)
+  Seats.Tick(1, true)
+  Settle(Seats)
+  assert(not next(system.ClaimRecords), "seats made while riding past")
   Seats.Tick(1)
   Settle(Seats)
   local ID = 2000000001

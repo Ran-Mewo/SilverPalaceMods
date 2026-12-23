@@ -16,8 +16,8 @@ local S = {}
 
 local LOG = "Seats.txt"
 local LOOK = 1          -- s between looks at which seats are near
-local ADD = 2000        -- cm: seats this close get a claim (the game shows the prompt within 10 m)
-local DROP = 6000       -- cm: claims this far away are removed again
+local ADD = 1200          -- cm: on foot, seats this close get a claim (each is an actor of the game, so no more than needed)
+local DROP = 2400         -- cm: claims this far away are removed again
 local CELL = 2000       -- cm: grid cell of the seat lookup
 local SAME = 50         -- cm: a placed seat this close to one of the game's own is that seat
 local REACH = 60        -- cm around a seat from which it can be sat on (any side: chairs stand at tables)
@@ -348,17 +348,19 @@ local function Add(id)
   end
 end
 
-local function Look(here)
+local function Look(here, riding)
   local added, dropped = 0, 0
-  local cx, cy = math.floor(here.X / CELL), math.floor(here.Y / CELL)
-  for gx = cx - 1, cx + 1 do
-    for gy = cy - 1, cy + 1 do
-      for _, i in ipairs(grid[gx * 100000 + gy] or {}) do
-        local id = FIRST_ID + i
-        if not active[id] and (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 < ADD * ADD and not Offered(i) then
-          active[id] = i
-          coming[#coming + 1] = id
-          added = added + 1
+  if not riding and not next(aboard) then -- (from a horse or a tram none can be reached)
+    local cx, cy = math.floor(here.X / CELL), math.floor(here.Y / CELL)
+    for gx = cx - 1, cx + 1 do
+      for gy = cy - 1, cy + 1 do
+        for _, i in ipairs(grid[gx * 100000 + gy] or {}) do
+          local id = FIRST_ID + i
+          if not active[id] and (seats[i + 1] - here.X) ^ 2 + (seats[i + 2] - here.Y) ^ 2 < ADD * ADD and not Offered(i) then
+            active[id] = i
+            coming[#coming + 1] = id
+            added = added + 1
+          end
         end
       end
     end
@@ -406,7 +408,7 @@ function S.Ashore()
   end
 end
 
-function S.Tick(dt)
+function S.Tick(dt, riding)
   if (pause > 0 and pause - (dt or 0) > 0) or not Config.Flag("Seats") then
     pause = pause - (dt or 0)
     return
@@ -422,7 +424,7 @@ function S.Tick(dt)
       local pawn = UE.UGameplayStatics.GetPlayerPawn(_SP.GetWorld(), 0)
       local here = pawn and pawn:K2_GetActorLocation()
       if here then
-        Look(here)
+        Look(here, riding)
       end
     end
     if coming[1] then

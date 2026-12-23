@@ -86,10 +86,10 @@ Seats: the game's sittable benches are "claims" (rows of its claim table: a posi
 places to sit and a chair entity that brings the sit prompt and animations). Town props can't be
 found at runtime (the game draws them through FastGeo, invisible to scripts), so
 `MoreLikeAAA_SeatData.lua` lists every placed seat, extracted from the map files by
-`..\Extract-Seats.ps1` (the build reruns it whenever the map files changed). Within 20 m of the
+`..\Extract-Seats.ps1` (the build reruns it whenever the map files changed). On foot, within 12 m of the
 player `MoreLikeAAA_Seats` adds a claim for each, built like the game's own (places at the
 same distance and height from the seat as on the game's bench, measured on each seat's mesh), hides the bench prop the chair entity brings, and skips the healing and the
-sit report the game's chairs do; claims 60 m away are removed again.
+sit report the game's chairs do; claims 24 m away are removed again.
 
 Trams: the game's tram blueprint has working doors, folding steps and a countdown that closes them, but
 nothing opens them. `MoreLikeAAA_Trams` listens to the arrivals the game announces to its station

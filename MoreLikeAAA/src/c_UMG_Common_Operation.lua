@@ -116,7 +116,7 @@ Config.After(C, "OnCoreTick", function(self, DeltaTime)
   Run("Ragdoll", Ragdoll.Tick, DeltaTime, self.bInRide and "horse" or roles and roles:GetCurrentCharacterID() == MORGANE and "wheelchair" or nil)
   Run("Fallen", Fallen.Tick, DeltaTime)
   Run("Prompt", Prompt.Tick)
-  Run("Seats", Seats.Tick, DeltaTime)
+  Run("Seats", Seats.Tick, DeltaTime, self.bInRide)
   Run("Trams", Trams.Tick, DeltaTime)
   if Config.LOGGING then
     Run("writing logs", Config.Flush)
