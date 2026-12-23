@@ -50,10 +50,10 @@ RagdollParty 1
 # 0 = only the game's own.
 Seats 1
 
-# Tram doors: 1 = they open at stations, so you can get in and out; 0 = always closed, as in the game.
+# Tram and cable car doors: 1 = they open at stations, so you can get in and out; 0 = always closed, as in the game.
 TramDoors 1
 
-# Seats in trams: 1 = chairs you can sit on while riding along (needs Seats 1 too); 0 = empty, as in
+# Seats in trams and cable cars: 1 = chairs you can sit on while riding along (needs Seats 1 too); 0 = empty, as in
 # the game.
 TramSeats 1
 ]]

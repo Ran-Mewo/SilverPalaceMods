@@ -22,8 +22,8 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
 - **Fallen party members stay**: someone who dies in a fight drops as a ragdoll and stays lying on the
   field when the next one takes over, until they are back or you are far away. You can
   push the body around like any other; attacks pass through it.
-- **Tram doors open** at stations and close just before the tram leaves, so you can get in and out.
-- **Seats in trams**: chairs along the walls, which you can sit on while the tram drives.
+- **Tram and cable car doors open** at stations and close just before they leave, so you can get in and out.
+- **Seats in trams and cable cars**: chairs along the walls, which you can sit on during the ride.
 - **Sit anywhere**: every bench, chair, stool and sofa in the open world (about 9,800, building interiors included) can be sat
   on, like the game's few sittable benches: walk up to one, "F | Sit", move to stand up. The
   menu (Escape) and photo mode (F6) open while seated, on the game's own benches too. Long benches
@@ -50,8 +50,8 @@ delete the file to get the defaults back.
 | `RagdollRecoverDistance` | `25` | they get up once you are this many meters away (or after 2 min); no limit on how many lie there |
 | `RagdollParty` | `1` | party members who fall in a fight stay on the field as a ragdoll; `0` = the game's death animation, then they vanish |
 | `Seats` | `1` | every bench, chair, stool and sofa can be sat on; `0` = only the game's own |
-| `TramDoors` | `1` | tram doors open at stops; `0` = always closed, as in the game |
-| `TramSeats` | `1` | chairs in trams, to sit on while riding along (sitting needs `Seats` `1` too); `0` = empty, as in the game |
+| `TramDoors` | `1` | tram and cable car doors open at stops; `0` = always closed, as in the game |
+| `TramSeats` | `1` | chairs in trams and cable cars, to sit on while riding along (sitting needs `Seats` `1` too); `0` = empty, as in the game |
 
 ## Debug logs
 
@@ -93,7 +93,8 @@ sit report the game's chairs do; claims 24 m away are removed again.
 
 Trams: the game's tram blueprint has working doors, folding steps and a countdown that closes them, but
 nothing opens them. `MoreLikeAAA_Trams` listens to the arrivals the game announces to its station
-signs and opens the doors of the tram that arrived. Inside, the tram has mounts for chairs but none were ever set up:
+signs and opens the doors of the tram that arrived. The cable car's doors have bones but nothing that moves them, so a
+poseable copy folds up during the stop, only at doorways with ground outside (a line trace). Inside, the tram has mounts for chairs but none were ever set up:
 the mod puts the cable car's chairs there. While you are on board (the game announces that too) each is
 a claim like the seats above, moving with the tram, and whoever sits down is attached to it.
 

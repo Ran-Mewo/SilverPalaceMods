@@ -1120,6 +1120,49 @@ do
   Start("TramDoors 0\nTramSeats 0")
   assert(#listeners == 0, "listening although turned off")
 
+  -- A cable car: the platform is on its right, 40 cm below the floor, and only reaches the front door.
+  Start("TramSeats 0")
+  local car, frame = Tram(100, 0), nil
+  car.CanOpenTheDoor = nil
+  local doors = Part()
+  car.Sk_SkyRail_Airbus_Door_A01 = doors
+  doors.GetSkeletalMeshAsset = function() return "doors" end
+  car.BodyMesh.K2_GetComponentToWorld = function() return {TransformPositionNoScale = function(_, p) return p end} end
+  local copy = Part()
+  local yaw = {}
+  copy.GetBoneRotationByName = function(_, bone) return {Pitch = 1, Yaw = 10, Roll = 2} end
+  copy.SetBoneRotationByName = function(_, bone, r) assert(r.Pitch == 1 and r.Roll == 2) yaw[bone] = r.Yaw - 10 end
+  function car:AddComponentByClass(class) local p = class == "Pose" and copy or Part() if p ~= copy then self.ramps[#self.ramps + 1] = p end return p end
+  trams = {trams[2], car}
+  UE.UPoseableMeshComponent = {StaticClass = function() return "Pose" end}
+  UE.EBoneSpaces, UE.ECollisionChannel = {ComponentSpace = 1}, {ECC_WorldStatic = 0}
+  UE.UGameplayStatics.GetWorldDeltaSeconds = function() return 0.5 end
+  UE.UKismetSystemLibrary = {
+    LineTraceSingle = function(_, from, to) assert(from.Z > -601 and to.Z < -601) return from.Y > 0 and from.X > 0, {Location = {Z = -641}} end,
+    K2_SetTimerDelegate = function(d) assert(d[1] == car) frame = d[2] return 9 end,
+    K2_ClearTimerHandle = function(_, h) assert(h == 9) frame = nil end,
+  }
+  for round = 1, 2 do
+    listeners[1](1111390100 + ARRIVE)
+    assert(frame and doors.SetHiddenInGame_[1] == true and doors.SetCollisionEnabled_[1] == 0 and copy.SetHiddenInGame_[1] == false, "the cable car stayed closed")
+    assert(#car.ramps == 1, #car.ramps .. " ramps for one doorway")
+    local at, tilt, size = car.ramps[1].K2_SetRelativeLocationAndRotation_[1], car.ramps[1].K2_SetRelativeLocationAndRotation_[2], car.ramps[1].SetRelativeScale3D_[1]
+    local s, c, half = math.sin(math.rad(tilt.Roll)), math.cos(math.rad(tilt.Roll)), size.Y * 50
+    local function Near(a, b) return math.abs(a - b) < 3 end
+    assert(at.X == 467 and Near(at.Y - half * c, 131) and Near(at.Z + half * s + 5 * c, -601), "ramp not at the floor")
+    assert(Near(at.Y + half * c, 281) and Near(at.Z - half * s + 5 * c, -641), "ramp not on the platform")
+    for _ = 1, 4 do frame() end
+    assert(yaw.door1_01_l == -78 and yaw.door1_02_l == 78 and yaw.door1_03_l == -78 and yaw.door1_04_l == 78, "panels not folded")
+    assert(not yaw.door2_01_l and not yaw.door1_01_r, "a door over the drop opened")
+    for _ = 1, 6 do frame() end
+    assert(not frame and yaw.door1_01_l == 0 and doors.SetHiddenInGame_[1] == false and doors.SetCollisionEnabled_[1] == 3
+      and copy.SetHiddenInGame_[1] == true and car.ramps[1].SetCollisionEnabled_[1] == 0, "not closed when it leaves")
+  end
+  UE.UKismetSystemLibrary.LineTraceSingle = function() return false end
+  doors.SetHiddenInGame_ = false
+  listeners[1](1111390100 + ARRIVE)
+  assert(not frame and not doors.SetHiddenInGame_, "opened without a platform")
+
   -- The interior: a chair on each mount, sittable while on board.
   local function V(x, y, z) return {X = x, Y = y, Z = z} end
   local tram, told, raise
@@ -1162,11 +1205,18 @@ do
   raise[78](101)
   raise[78](100)
   assert(table.concat(told, ", ") == "ashore, aboard 4, ashore", "getting in and out: " .. table.concat(told, ", "))
+  -- A cable car: ten mounts, already where the chairs go.
+  Trams = Interior("TramDoors 0")
+  tram.CanOpenTheDoor, tram.Sk_SkyRail_Airbus_Door_A01 = nil, {}
+  tram.BodyMesh.DoesSocketExist = function(_, n) local i = tonumber(n:match("^Chair0(%d+)$")) return i ~= nil and i >= 1 and i <= 10 end
+  tram.BodyMesh.GetSocketTransform = function(_, n) return {Translation = V(0, n == "Chair010" and -100 or 100, -603)} end
+  Trams.Tick(1)
+  assert(#tram.chairs == 10 and tram.chairs[1].K2_SetRelativeLocation_[1].Y == 100 and tram.chairs[10].K2_SetRelativeLocation_[1].Y == -100, "cable car chairs")
   Trams = Interior("TramDoors 0\nTramSeats 0")
   Trams.Tick(1)
   assert(#tram.chairs == 0 and not raise[78], "furnished although turned off")
   package.loaded["MoreLikeAAA_Seats"] = nil
-  print("OK trams: doors open on arrival, that tram's only; chairs on the mounts, sittable while on board")
+  print("OK trams: doors open on arrival, that tram's only; cable cars' where the platform is; chairs on the mounts, sittable while on board")
 end
 
 ---------------------------------------------------------------------------------------------
