@@ -22,6 +22,17 @@ travel to another map, or restart. A `#` in front of a line leaves that setting 
 restart). Defaults added by a newer version are added to an existing file. Delete the file to restore
 the defaults.
 
+## Newer DLSS than the game's
+
+The game's Ray Reconstruction file is 310.6, which has models A to E; asking it for F (`r.NGX.DLSSRR.Preset 6`) crashes the
+game. `Latest-DLSS.ps1` makes the NVIDIA driver give this game the newest DLSS it has downloaded instead, with model F
+(DLSS 4.5). It sets the driver's own per-game DLSS override, the same as in the NVIDIA app, which isn't needed; no game file
+changes. A pak mod can't do this, so it is run once, with the game closed:
+
+`powershell -ExecutionPolicy Bypass -File Latest-DLSS.ps1 [-Preset D|E|F] [-Undo]`
+
+The driver's model takes priority over the one in `ClarityFix.txt`; leave that at 5.
+
 ## Install
 
 Build the pak (see Build), close the game, copy `dist\ClarityFix_99_P.pak` into
