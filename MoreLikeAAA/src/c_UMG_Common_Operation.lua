@@ -92,7 +92,7 @@ Config.After(C, "OnCoreTick", function(self, DeltaTime)
   Fallen.Tick(DeltaTime)
   Prompt.Tick()
   Seats.Tick(DeltaTime)
-  Trams.Tick(DeltaTime)
+  Trams.Tick()
   if Config.LOGGING then
     Config.Flush()
   end

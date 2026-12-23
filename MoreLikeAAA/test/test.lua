@@ -947,36 +947,50 @@ do
 end
 
 ---------------------------------------------------------------------------------------------
--- 7. Trams: doors open while one stands, closed while it moves.
+-- 7. Trams: the game's arrival event opens the doors of the tram at that station.
 ---------------------------------------------------------------------------------------------
 do
-  local function Tram(speed) return {speed = speed, CanOpenTheDoor = false, GetSpeed = function(t) return t.speed end, GetName = function() return "BP_TramBase_C_1" end} end
-  local tram, car = Tram(0), {GetSpeed = function() return 0 end}
+  local function Tram(x, speed)
+    return {CanOpenTheDoor = false, GetSpeed = function() return speed end, GetName = function() return "BP_TramBase_C" end,
+      K2_GetActorLocation = function() return {X = x, Y = 0, Z = 0} end}
+  end
+  local ARRIVE, DEPART = 2, 3
+  local trams, listeners
   local function Start(config)
+    listeners = {}
+    local car = Tram(0, 0) -- a cable car, right at the sign
+    car.CanOpenTheDoor = nil
+    trams = {car, Tram(500, 900), Tram(1000, 0), Tram(2000, 0)} -- one passing by, the one that arrived, one behind it
     Fresh{
       UE = {
         AActor = {}, APublicTransitActorBase = {StaticClass = function() return "Transit" end},
+        ESPGameLuaEvent = {OnStationPuzzleEvent = 77}, ETransitStationPuzzleEventType = {Arrive = ARRIVE},
         TArray = function() local l = {} return {l = l, Num = function() return #l end, Get = function(_, i) return l[i] end} end,
-        UGameplayStatics = {GetAllActorsOfClass = function(_, class, out) assert(class == "Transit") out.l[1], out.l[2] = car, tram end},
+        UGameplayStatics = {GetAllActorsOfClass = function(_, class, out) assert(class == "Transit") for i, t in ipairs(trams) do out.l[i] = t end end},
       },
-      _SP = {GetWorld = function() return {} end, LoadManager = Files(config), PathUtil = PathUtil},
+      _SP = {
+        GetWorld = function() return {} end, LoadManager = Files(config), PathUtil = PathUtil,
+        CppEventCenter = {RegisterCppEvent = function(_, event, object, callback) assert(event == 77) listeners[#listeners + 1] = function(p) callback(object, p) end end},
+        ModuleManager = {GetSubModule = function() return {GetPuzzleInstance = function(_, id)
+          return id == 11113901 and {GetFirstPuzzleObjectLocation = function() return {x = 0, y = 0, z = 0} end} or nil
+        end} end},
+      },
     }
-    return require("MoreLikeAAA_Trams")
+    local Trams = require("MoreLikeAAA_Trams")
+    Trams.Tick()
+    Trams.Tick()
   end
-  local Trams = Start("TramDoors 0")
-  Trams.Tick(1)
-  assert(not tram.CanOpenTheDoor, "tram doors opened although turned off")
-  Trams = Start(nil)
-  Trams.Tick(1)
-  assert(tram.CanOpenTheDoor == true and tram.StopTime > 1, "doors closed at a stop")
-  tram.StopTime = 0.3 -- (the tram counts down by itself)
-  Trams.Tick(1)
-  assert(tram.StopTime > 1, "doors close while still at the stop")
-  tram.speed = 300
-  Trams.Tick(1)
-  assert(tram.CanOpenTheDoor == false, "doors open while moving")
-  assert(car.CanOpenTheDoor == nil, "cable car touched")
-  print("OK trams: doors open while standing, closed while moving, cable cars left alone")
+  Start(nil)
+  assert(#listeners == 1, "listening " .. #listeners .. " times")
+  listeners[1](1111390100 + DEPART)
+  listeners[1](1111390200 + ARRIVE) -- a station far away
+  assert(not trams[3].CanOpenTheDoor, "doors opened without an arrival")
+  listeners[1](1111390100 + ARRIVE)
+  assert(trams[3].CanOpenTheDoor == true and trams[3].StopTime == 5, "doors closed at the station")
+  assert(not trams[2].CanOpenTheDoor and not trams[4].CanOpenTheDoor and trams[1].CanOpenTheDoor == nil, "wrong tram opened")
+  Start("TramDoors 0")
+  assert(#listeners == 0, "listening although turned off")
+  print("OK trams: the doors of the tram that arrives at a station open, no other's")
 end
 
 ---------------------------------------------------------------------------------------------

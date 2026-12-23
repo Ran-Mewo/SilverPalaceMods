@@ -22,8 +22,7 @@ HUD changes that make Silver Palace feel less like a mobile gacha and more like 
 - **Fallen party members stay**: someone who dies in a fight drops as a ragdoll and stays lying on the
   field when the next one takes over, until they are back or you are far away. Only to be seen: a
   body is in nobody's way and changes nothing in the fight.
-- **Tram doors open** whenever a tram stands still, and close when it moves off, so you can get in and
-  out.
+- **Tram doors open** at stations and close just before the tram leaves, so you can get in and out.
 - **Sit anywhere**: every bench, chair, stool and sofa in the open world (about 9,800, building interiors included) can be sat
   on, like the game's few sittable benches: walk up to one, "F | Sit", move to stand up. The
   menu (Escape) and photo mode (F6) open while seated, on the game's own benches too. Long benches
@@ -89,8 +88,9 @@ player `MoreLikeAAA_Seats` adds a claim for each, built like the game's own (pla
 same distance and height from the seat as on the game's bench, measured on each seat's mesh), hides the bench prop the chair entity brings, and skips the healing and the
 sit report the game's chairs do; claims 60 m away are removed again.
 
-Trams: the game's tram blueprint has working doors and folding steps, but its "stopped at a station"
-event never sets the variable that opens them; `MoreLikeAAA_Trams` sets it while a tram stands.
+Trams: the game's tram blueprint has working doors, folding steps and a countdown that closes them, but
+nothing opens them. `MoreLikeAAA_Trams` listens to the arrivals the game announces to its station
+signs and opens the doors of the tram that arrived.
 
 `MoreLikeAAA_Config` holds the settings, the debug logs (off) and the hook helper. Cost per frame: a few
 comparisons on foot (once a second, a look at the seats in the 3 x 3 grid cells around you); while riding, one look at the player's position plus arithmetic, and every

@@ -50,8 +50,7 @@ RagdollParty 1
 # 0 = only the game's own.
 Seats 1
 
-# Tram doors: 1 = they open whenever a tram stands still, so you can get in and out; 0 = always
-# closed, as in the game.
+# Tram doors: 1 = they open at stations, so you can get in and out; 0 = always closed, as in the game.
 TramDoors 1
 ]]
 
