@@ -1019,7 +1019,7 @@ do
     local plots = {
       IsValid = function() return true end,
       GetObserveInfo = function(_, h) return {PlotTypeID = kindOf[h] or 0} end,
-      CallSpawnSceneNPC = function(_, kind)
+      AsyncSpawnSceneNPC = function(_, kind)
         assert(kind == 501 or kind == 502, "a named character as passenger: " .. kind)
         spawned = spawned + 1
         kindOf[100 + spawned] = kind
@@ -1059,7 +1059,7 @@ do
     return require("MoreLikeAAA_Trams")
   end
   local Trams = Interior("TramDoors 0")
-  for _ = 1, 4 do Trams.Tick(0.5) end
+  for _ = 1, 4 do Trams.Tick(1) end
   assert(#tram.chairs == 4, #tram.chairs .. " chairs on 4 mounts")
   local first, third = tram.chairs[1].K2_SetRelativeLocation_[1], tram.chairs[3].K2_SetRelativeLocation_[1]
   assert(first.X == -72 and first.Y == -100 and third.Y == 100 and first.Z == 74, "chairs in the wall")
@@ -1077,35 +1077,35 @@ do
   -- Once all are seated, townspeople aren't looked for any more.
   local looks, look = 0, UE.UGameplayStatics.GetAllActorsOfClass
   UE.UGameplayStatics.GetAllActorsOfClass = function(w, c, out) looks = looks + (c == "SceneNPC" and 1 or 0) return look(w, c, out) end
-  for _ = 1, 4 do Trams.Tick(0.5) end
+  for _ = 1, 4 do Trams.Tick(1) end
   assert(looks == 0, "still looking for townspeople: " .. looks)
   -- The tram is put away: they go, once, and new ones board when it is back; the chairs stay.
   tram.bHidden = true
-  Trams.Tick(0.5)
-  Trams.Tick(0.5)
+  Trams.Tick(1)
+  Trams.Tick(1)
   assert(#gone == spawned and not street[4].on, "passengers left behind")
   local before = spawned
   tram.bHidden = false
-  Trams.Tick(0.5)
+  Trams.Tick(1)
   assert(spawned > before and #tram.chairs == 4, "nobody boards again, or more chairs")
   -- A tram the game destroys leaves nobody behind either.
   tram.destroyed = true
   tram = {bHidden = true, K2_GetActorLocation = tram.K2_GetActorLocation}
-  Trams.Tick(0.5)
+  Trams.Tick(1)
   assert(#gone == spawned, "passengers of a destroyed tram left behind")
   -- Who can't sit isn't left standing on a chair, nor made again.
   Trams = Interior("TramDoors 0")
   cantSit[501], cantSit[502] = true, true
-  Trams.Tick(0.5)
-  Trams.Tick(0.5)
+  Trams.Tick(1)
+  Trams.Tick(1)
   assert(#gone == spawned, "someone who can't sit stayed")
   before, tram.bHidden = spawned, true
-  Trams.Tick(0.5)
+  Trams.Tick(1)
   tram.bHidden = false
-  Trams.Tick(0.5)
+  Trams.Tick(1)
   assert(spawned == before, "made people who can't sit again")
   Trams = Interior("TramDoors 0\nTramPassengers 0")
-  Trams.Tick(0.5)
+  Trams.Tick(1)
   assert(#tram.chairs == 0 and spawned == 0, "furnished although turned off")
   print("OK trams: doors open on arrival, that tram's only; chairs on the mounts, townspeople seated on some, taken away with the tram")
 end

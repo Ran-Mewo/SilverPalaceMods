@@ -19,7 +19,8 @@ local STOP = 5     -- s a tram stands at a station (every stop in the game's DT_
 local NEAR = 3000  -- cm: the tram is this close to the station's sign (it is 14 m long)
 local SLOW = 100   -- cm/s: the one that arrived, not one passing by
 
-local LOOK = 0.5    -- s between looks at the trams' interiors
+local LOOK = 1      -- s between looks for trams that came or went (the game has no event for it; they show from 50 m)...
+local SEATING = 0.2 -- s: ...and while passengers are taking their seats
 local FAR = 8000    -- cm: passengers of trams further away than this are taken away (they are shown up to 50 m)
 local HIP = {X = 22, Z = 57} -- cm: where the hips of someone sitting are, from the chair's origin
 local CHAIR = "/Game/ArtRes/VehRes/SkyRail/Airbus/Default/Meshes/SM_SkyRail_Airbus_Chair_A01.SM_SkyRail_Airbus_Chair_A01"
@@ -141,7 +142,7 @@ local function Board(tram, rec)
   local free = {table.unpack(rec.seats)}
   for _ = 1, math.min(math.random(fewest, most), #free) do
     local kind = kinds[math.random(#kinds)]
-    local handle = manager:CallSpawnSceneNPC(kind, tram:GetTransform(), UE.EPlotActorCallerType.System, UE.FPlotActorInitParam())
+    local handle = manager:AsyncSpawnSceneNPC(kind, tram:GetTransform(), UE.EPlotActorCallerType.System, UE.FPlotActorInitParam())
     rec.people[#rec.people + 1] = {handle = handle, kind = kind, seat = table.remove(free, math.random(#free))}
   end
   rec.boarded, rec.waiting = true, #rec.people
@@ -185,6 +186,7 @@ local function Sit(person, tram, townspeople)
   end
 end
 
+-- Seats and passengers for the trams around. True while someone is still taking a seat.
 local function Interiors()
   if not Valid(manager) then
     manager = UE.USPGameSystemManager.Get(_SP.OwningGameInstance):GetGameSystem(UE.USPPlotActorManagerSystem.StaticClass())
@@ -200,7 +202,7 @@ local function Interiors()
       Empty(rec)
     end
   end
-  local townspeople
+  local townspeople, seating
   local trams = All(UE.APublicTransitActorBase)
   for i = 1, trams:Num() do
     local tram = trams:Get(i)
@@ -237,20 +239,24 @@ local function Interiors()
               end
             end
           end
+          seating = seating or rec.boarded and rec.waiting > 0
         end
       end
     end
   end
+  return seating
 end
 
 function T.Tick(dt)
   wait = wait - (dt or 0)
   if wait <= 0 and Config.Flag("TramPassengers") then
-    wait = LOOK
-    local ok, err = pcall(Interiors)
-    if not ok then
-      wait = 2 -- something unexpected (a map loading...): wait a moment, then carry on
-      Log("paused for 2 s: %s", tostring(err))
+    local started = Config.LOGGING and os.clock()
+    local ok, seating = pcall(Interiors)
+    wait = not ok and 2 or seating and SEATING or LOOK
+    if not ok then -- something unexpected (a map loading...): wait a moment, then carry on
+      Log("paused for 2 s: %s", tostring(seating))
+    elseif started and os.clock() - started > 0.001 then
+      Log("a look took %.0f ms", (os.clock() - started) * 1000)
     end
   end
   -- Listens to the stations (again, should the game have started a new event center).
