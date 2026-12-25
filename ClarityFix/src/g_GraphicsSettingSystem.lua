@@ -1,4 +1,4 @@
--- ClarityFix: sharper image without editing Engine.ini.
+-- ClarityFix: sharper image and fewer stutters without editing Engine.ini.
 --
 -- Wraps the game's GraphicsSettingSystem. Every time the game applies graphics settings (start-up,
 -- any change in the settings menu, every map load) it re-applies the console variables listed in
@@ -26,6 +26,12 @@ r.FilmGrain 0
 r.NGX.DLSS.DenoiserMode 1
 # Its AI model, which then also does the upscaling and anti-aliasing: 5 = preset E, least flicker; 4 = D; 0 = NVIDIA's default.
 r.NGX.DLSSRR.Preset 5
+# Fewer stutters: prepare shaders while things load, not when they are first drawn (0 = as in the game)...
+r.PSOPrecaching 1
+# ...keep them in memory until then...
+r.PSOPrecache.KeepInMemoryUntilUsed 1
+# ...and throw unused ones away after this many seconds (the game: 60).
+r.pso.evictiontime 1800
 
 # Optional extras, remove the # to use (a removed line keeps its value until the game restarts):
 # Sharpening after DLSS/TAA. 0 = off, 0.3 subtle, 1 strong (too much gives halos).
@@ -55,7 +61,7 @@ local function Load()
     local text = Files:LoadFileToString(FILE, "ClarityFix", Saved)
     if type(text) == "string" and text ~= "" then
       local added = ""
-      for block, name in DEFAULTS:gmatch("(#[^\n]*\n(r%.%S+)[^\n]*\n)") do
+      for block, name in DEFAULTS:gmatch("(#[^\n]*\n(%a%S+)[^\n]*\n)") do
         if not text:find(name, 1, true) then
           added = added .. block
         end
@@ -90,6 +96,14 @@ local function CVar(name)
   return Value(function() return UE.USPFunctionLibrary.GetCVar_CPP(name) end)
 end
 
+local function Temp()
+  local ok, temp = pcall(os.getenv, "TEMP")
+  if not (ok and temp) then -- (the game's Lua may lack os.getenv: the Windows default)
+    temp = UE.UKismetSystemLibrary.GetPlatformUserDir():gsub("\\", "/"):match("^(%a:/Users/[^/]+)/") .. "/AppData/Local/Temp"
+  end
+  return temp
+end
+
 local function WriteLog(lines)
   pcall(function()
     for _, name in ipairs({"IsDLSSRRSupported", "QueryDLSSRRSupport", "IsDLSSRREnabled", "IsDLSSEnabled"}) do
@@ -98,14 +112,70 @@ local function WriteLog(lines)
     for _, name in ipairs(WATCH) do
       lines[#lines + 1] = name .. " = " .. CVar(name)
     end
-    local ok, temp = pcall(os.getenv, "TEMP")
-    if not (ok and temp) then -- (the game's Lua may lack os.getenv: the Windows default)
-      temp = UE.UKismetSystemLibrary.GetPlatformUserDir():gsub("\\", "/"):match("^(%a:/Users/[^/]+)/") .. "/AppData/Local/Temp"
-    end
-    local f = io.open(temp .. "/ClarityFix.txt", "wb")
+    local f = io.open(Temp() .. "/ClarityFix.txt", "wb")
     f:write(table.concat(lines, "\r\n"), "\r\n")
     f:close()
   end)
+end
+
+-- The stutter log, also only with LOGGING: %TEMP%\ClarityFix_Stutter.txt, new at each start. A line
+-- for every long frame, and one a minute with the frame rate, the slowest 1% and the time lost.
+-- Measure-Stutter.ps1 puts it next to what the PC did at those moments.
+local function StartStutterLog()
+  local path, lines, left, unsaved = Temp() .. "/ClarityFix_Stutter.txt", {}, 5000, 0
+  local usual, times, long, lost, clock, last = 16, {}, 0, 0, 0, os.clock()
+  local memory = collectgarbage("count")
+  local mode = "wb"
+
+  local function Add(text)
+    if left > 0 then
+      left = left - 1
+      lines[#lines + 1] = os.date("%H:%M:%S ") .. text .. "\r\n"
+    end
+  end
+  local function Shaders()
+    local stats = UE.UPSOCompileExt.Get():GetPSOCompileStats()
+    return stats.TotalActiveTasks + stats.TotalWaitingTasks
+  end
+  local function Where()
+    local _, _, at, _, riding, fighting = _SP.PerfSightSystem:GetCharacterState()
+    return string.format("%s at %.0f %.0f %.0f", fighting and "fighting" or riding and "riding" or "on foot", at.X, at.Y, at.Z)
+  end
+
+  _SP.LuaCoreTicker:RegisterLuaCoreTick_FastTick({}, function()
+    local at, now = os.clock(), collectgarbage("count") -- (the game's own time step stops at 400 ms)
+    local dt = at - last
+    local ms = dt * 1000
+    last = at
+    times[#times + 1] = ms
+    if ms > 40 and ms > 2 * usual then
+      long, lost = long + 1, lost + ms - usual
+      Add(string.format("STUTTER %.0f ms (usually %.0f), %s, scripts' memory %+.0f KB, shaders waiting %s",
+        ms, usual, Value(Where), now - memory, Value(Shaders)))
+    end
+    usual, memory = usual + (math.min(ms, 2 * usual) - usual) * 0.05, now
+    clock, unsaved = clock + dt, unsaved + dt
+    if clock >= 60 then
+      table.sort(times)
+      Add(string.format("MINUTE %.0f fps, slowest 1%% %.0f fps, %d stutters, %.0f ms lost", #times / clock,
+        1000 / times[math.ceil(#times * 0.99)], long, lost))
+      times, long, lost, clock = {}, 0, 0, 0
+    end
+    if unsaved > 5 and #lines > 0 then
+      local f = io.open(path, mode)
+      mode = "ab"
+      f:write(table.concat(lines))
+      f:close()
+      lines, unsaved = {}, 0
+    end
+  end)
+end
+if LOGGING then
+  local original = C.OnPostInitialize
+  C.OnPostInitialize = function(self, ...)
+    pcall(StartStutterLog)
+    return original(self, ...)
+  end
 end
 
 -- Runs after the game's function and can never break it; the game's results pass through.
@@ -115,6 +185,7 @@ local function Apply(self, ...)
     local name = cmd:match("^%S+")
     local before = lines and CVar(name)
     pcall(self.ProcessCVarCommand, self, cmd)
+    pcall(UE.USPFunctionLibrary.SetCVar_CPP, cmd) -- (also sets those the console may not change)
     if lines then
       lines[#lines + 1] = cmd .. ": " .. before .. " -> " .. CVar(name)
     end

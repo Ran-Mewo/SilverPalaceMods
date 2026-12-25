@@ -28,7 +28,9 @@ _SP = {
   GetWorld = function() return "world" end,
   PathUtil = {DirectoryType = {Saved = 2}},
   LoadManager = {
-    LoadFileToString = function(_, path, tag, where) assert(path == "ClarityFix.txt" and where == 2) return FileText end,
+    LoadFileToString = function(_, path, tag, where)
+      assert(path == "ClarityFix.txt" and where == 2) return FileText
+    end,
     SaveStringToFile = function(_, path, text, where)
       assert(path == "ClarityFix.txt" and where == 2)
       Saved[#Saved + 1] = text
@@ -51,7 +53,8 @@ local function check(label, want)
   Exec = {}
 end
 
-local DEFAULTS = {"r.DepthOfFieldQuality 0", "r.SceneColorFringeQuality 0", "r.FilmGrain 0", "r.NGX.DLSS.DenoiserMode 1", "r.NGX.DLSSRR.Preset 5"}
+local DEFAULTS = {"r.DepthOfFieldQuality 0", "r.SceneColorFringeQuality 0", "r.FilmGrain 0", "r.NGX.DLSS.DenoiserMode 1", "r.NGX.DLSSRR.Preset 5",
+  "r.PSOPrecaching 1", "r.PSOPrecache.KeepInMemoryUntilUsed 1", "r.pso.evictiontime 1800"}
 
 -- 1. Start-up without a file: writes the default file, applies the defaults.
 S:OnPostInitialize()
@@ -67,13 +70,14 @@ check("setting change", DEFAULTS)
 --    Defaults the file does not name (a newer version's) are added to it, once; the rest of it stays.
 local mine = "# mine\r\n\r\n  r.Tonemapper.Sharpen 0.8   # stronger\r\nr.MotionBlurQuality 0\r\n#r.DepthOfFieldQuality 0\r\nr.SceneColorFringeQuality 1\r\nr.FilmGrain 0"
 FileText = mine .. "\r\n"
-local want = {"r.Tonemapper.Sharpen 0.8", "r.SceneColorFringeQuality 1", "r.FilmGrain 0", "r.NGX.DLSS.DenoiserMode 1", "r.NGX.DLSSRR.Preset 5"}
+local want = {"r.Tonemapper.Sharpen 0.8", "r.SceneColorFringeQuality 1", "r.FilmGrain 0", "r.NGX.DLSS.DenoiserMode 1", "r.NGX.DLSSRR.Preset 5",
+  "r.PSOPrecaching 1", "r.PSOPrecache.KeepInMemoryUntilUsed 1", "r.pso.evictiontime 1800"}
 S:OnEnterMainLevel()
 check("map load", want)
 assert(#Saved == 2 and FileText:sub(1, #mine) == mine and FileText:find("\n# DLSS Ray Reconstruction[^\n]*\nr.NGX.DLSS.DenoiserMode 1\n"), "new defaults not added: " .. FileText)
 S:OnEnterMainLevel()
 check("map load again", want)
-assert(SetCVar[1] == "r.MotionBlurQuality 0", "scalability command not routed through SetCVar_CPP")
+assert(table.concat(SetCVar, "|"):find("|r.MotionBlurQuality 0|r.MotionBlurQuality 0|", 1, true), "scalability command not routed through SetCVar_CPP")
 assert(#Saved == 2, "a complete file must not be written again")
 
 -- 4. A failing file read never stops the defaults.

@@ -22,6 +22,24 @@ travel to another map, or restart. A `#` in front of a line leaves that setting 
 restart). Defaults added by a newer version are added to an existing file. Delete the file to restore
 the defaults.
 
+## Fewer stutters
+
+Also defaults in `ClarityFix.txt`. The mod sets them from inside, before the world loads, with the game's own
+`SetCVar_CPP`, which also reaches the ones the console may not change; no .ini is involved.
+
+| cvar | why |
+|---|---|
+| `r.PSOPrecaching 1` | prepares shaders while things load, not when they are first drawn (the game ships with this off) |
+| `r.PSOPrecache.KeepInMemoryUntilUsed 1` | keeps them ready until then |
+| `r.pso.evictiontime 1800` | throws unused ones away after 30 minutes, not 1 |
+
+Tried without success: `r.pso.CreateOnRHIThread 1` (the game hung while loading), a `DeviceProfiles.ini` in `Saved` (the game
+ignores it), other times between memory cleanups (no effect on stutters).
+
+To measure: build with `LOGGING` on, start the game, run `Measure-Stutter.ps1 -Minutes 10` and play without switching
+windows. It lists every stutter from `%TEMP%\ClarityFix_Stutter.txt` with what the disks, CPU, main thread, memory and
+graphics card did at that moment, and marks those caused by switching windows.
+
 ## Newer DLSS than the game's
 
 The game's Ray Reconstruction file is 310.6, which has models A to E; asking it for F (`r.NGX.DLSSRR.Preset 6`) crashes the
